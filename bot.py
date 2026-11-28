@@ -7,7 +7,7 @@
 دقیقاً مثل اسلاید‌شو: نقطه‌های پایین نشان می‌دهند اسلاید چندم هستی.
 
 قابلیت‌ها:
-- ساخت کاروسل از ۱ تا ۱۰ عکس (اسلایدی، نه آلبوم)
+- ساخت کاروسل از ۱ تا ۲۰ عکس (اسلایدی، نه آلبوم)
 - ناوبری با دکمه ◀ / ▶ و نقطه‌ها، بدون ارسال پیام جدید
 - کپشن جدا برای هر اسلاید + ویرایش آن
 - افزودن / حذف اسلاید
@@ -84,7 +84,13 @@ logging.basicConfig(
 )
 logger = logging.getLogger("carousel-bot")
 
-MAX_PHOTOS = 10
+try:
+    MAX_PHOTOS = max(2, min(50, int(os.getenv("MAX_PHOTOS", "20"))))
+except ValueError:
+    MAX_PHOTOS = 20
+
+# تلگرام در آلبوم ساده حداکثر ۱۰ عکس قبول می‌کند → برای بیشتر، تکه‌تکه می‌فرستیم
+ALBUM_CHUNK = 10
 MAX_CAPTION = 1024  # محدودیت کپشن عکس در تلگرام
 
 # ---------------- کاروسل نیتیو تلگرام (Rich Messages) ----------------
@@ -518,10 +524,8 @@ async def send_rich_photos(bot, chat_id, photos, caption: str) -> bool:
         if len(photos) == 1:
             await bot.send_photo(chat_id=chat_id, photo=photos[0], caption=caption or None)
         else:
-            await bot.send_media_group(chat_id=chat_id, media=[
-                InputMediaPhoto(media=f, caption=(caption if i == 0 else None))
-                for i, f in enumerate(photos)
-            ])
+            for group in album_chunks(bot, chat_id, photos, caption=caption):
+                await bot.send_media_group(chat_id=chat_id, media=group)
         return True
     except Exception as e:
         logger.warning("scheduled fallback failed: %s", e)
@@ -797,18 +801,35 @@ async def send_carousel(context, chat_id, photos, captions, with_menu: bool = Tr
     return True
 
 
+def album_chunks(bot, chat_id, photos, caption: str = "", captions=None):
+    """ساخت بسته‌های حداکثر ۱۰تایی برای send_media_group (سقف تلگرام)."""
+    groups, cur = [], []
+    for i, fid in enumerate(photos):
+        cap = None
+        if captions:
+            if i < len(captions) and captions[i].strip():
+                cap = captions[i][:MAX_CAPTION]
+        elif caption and not any(groups):
+            cap = caption[:MAX_CAPTION] if i == 0 else None
+        cur.append(InputMediaPhoto(media=fid, caption=cap))
+        if len(cur) == ALBUM_CHUNK:
+            groups.append(cur)
+            cur = []
+    if cur:
+        groups.append(cur)
+    return groups
+
+
 async def send_album(context, chat_id, photos, captions) -> bool:
-    """ارسال به صورت آلبوم کلاسیک (همه عکس‌ها یک‌جا)."""
-    media = [
-        InputMediaPhoto(media=fid, caption=(captions[i][:MAX_CAPTION] if i < len(captions) and captions[i].strip() else None))
-        for i, fid in enumerate(photos)
-    ]
-    try:
-        await context.bot.send_media_group(chat_id=chat_id, media=media)
-        return True
-    except Exception as e:
-        logger.exception("send_album failed: %s", e)
-        return False
+    """ارسال آلبوم کلاسیک — برای بیش از ۱۰ عکس، چند آلبوم پشت‌سرهم."""
+    ok = True
+    for group in album_chunks(context.bot, chat_id, photos, captions=captions):
+        try:
+            await context.bot.send_media_group(chat_id=chat_id, media=group)
+        except Exception as e:
+            logger.exception("send_album chunk failed: %s", e)
+            ok = False
+    return ok
 
 
 # ---------------------------------------------------------------- دستورات
@@ -821,7 +842,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     reset_session(s)
     await update.message.reply_text(
         "👋 سلام! من <b>کاروسل‌ساز</b> هستم.\n\n"
-        "📸 تا <b>۱۰ عکس</b> برام بفرست.\n"
+        f"📸 تا <b>{MAX_PHOTOS} عکس</b> برام بفرست.\n"
         "بعد روی دکمه <b>«🎬 ساخت کاروسل»</b> بزن.\n\n"
         "نتیجه یک <b>کاروسل نیتیو تلگرام</b> می‌شه: فلش‌های ◀ ▶ روی لبه‌ها و "
         "نقطه‌های پایین — با انگشت یا موس ورق می‌خوره، درست مثل نمونه‌ای که دیدی.\n\n"
@@ -836,7 +857,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "ℹ️ <b>چطور کار می‌کنه؟</b>\n\n"
-        "1️⃣ عکس‌ها رو بفرست (تا ۱۰ تا)\n"
+        f"1️⃣ عکس‌ها رو بفرست (تا {MAX_PHOTOS} تا)\n"
         "2️⃣ دکمه «🎬 ساخت کاروسل» رو بزن\n"
         "3️⃣ خود تلگرام کاروسل رو می‌سازه — با فلش و نقطه ورق می‌خوره\n"
         "4️⃣ «✏️ کپشن این اسلاید» برای نوشتن متن روی همون عکس\n"
