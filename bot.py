@@ -91,7 +91,8 @@ except ValueError:
 
 # تلگرام در آلبوم ساده حداکثر ۱۰ عکس قبول می‌کند → برای بیشتر، تکه‌تکه می‌فرستیم
 ALBUM_CHUNK = 10
-MAX_CAPTION = 1024  # محدودیت کپشن عکس در تلگرام
+MAX_CAPTION = 4096      # سقف ذخیره‌سازی کپشن (پیام rich تا ۳۲٬۷۶۸ کاراکتر اجازه می‌دهد)
+CAPTION_HARD = 1024     # سقف کپشن رسانه در تلگرام (برای حالت جایگزین)
 
 # ---------------- کاروسل نیتیو تلگرام (Rich Messages) ----------------
 # Bot API 10.1+ متد sendRichMessage را دارد و بلوک «slideshow» آن
@@ -264,7 +265,7 @@ async def post_init(app: Application):
         logger.info("💾 ذخیره‌سازی دائمی روی فایل: %s", STATE_FILE)
 
 
-def create_carousel(context, photos, captions) -> int:
+def create_carousel(context, photos, captions, entities=None) -> int:
     """یک کاروسل جدید در حافظه می‌سازد و شناسه‌اش را برمی‌گرداند."""
     d = store(context)
     cid = context.bot_data.get("next_cid", 1)
@@ -272,6 +273,7 @@ def create_carousel(context, photos, captions) -> int:
     d[cid] = {
         "photos": list(photos),
         "captions": list(captions),
+        "caption_entities": list(entities or []),
         "idx": 0,
         "chat_id": None,
         "message_id": None,
@@ -285,6 +287,7 @@ def get_session(context: ContextTypes.DEFAULT_TYPE) -> dict:
         context.user_data["session"] = {
             "photos": [],
             "captions": [],
+            "caption_entities": [],
             "state": "idle",   # idle | collecting | awaiting_text
             "cid": None,
             "pending": None,   # {"action": "add"|"cap"|"pub", "cid": int}
@@ -298,6 +301,7 @@ def get_session(context: ContextTypes.DEFAULT_TYPE) -> dict:
 def reset_session(s: dict):
     s["photos"] = []
     s["captions"] = []
+    s["caption_entities"] = []
     s["state"] = "collecting"
     s["cid"] = None
     s["pending"] = None
@@ -407,11 +411,306 @@ def carousel_caption(d: dict) -> str:
     return ""
 
 
-def build_rich_message(photos, caption: str, style: str = "block") -> dict:
+
+# ---------------------------------------------------------------- کپشن هوشمند
+# کپشن به RichText واقعی تلگرام تبدیل می‌شود: لینک، اسپویلر، بولد، ایتالیک،
+# کد، نقل‌قول، لیست، تیتر و ... — نه متن ساده.
+
+MD_INLINE = re.compile(
+    r"(?P<code>`[^`\n]+`)"
+    r"|(?P<link>\[[^\]\n]+\]\([^)\s]+\))"
+    r"|(?P<bold>\*\*[^\n]+?\*\*|__[^\n]+?__)"
+    r"|(?P<strike>~~[^\n]+?~~)"
+    r"|(?P<spoiler>\|\|[^\n]+?\|\|)"
+    r"|(?P<marked>==[^\n]+?==)"
+    r"|(?P<url>https?://[^\s<>)\]]+)"
+    r"|(?P<italic>\*[^*\n]+?\*|_[^_\n]+?_)"
+    r"|(?P<mention>@[A-Za-z0-9_]{4,32})"
+    r"|(?P<hashtag>#[^\s#@*_`]+)"
+)
+
+_BULLET = re.compile(r"^(?:[-*+]|\d{1,3}[.)])\s+(.*)$")
+
+
+def _collapse(parts):
+    """لیست تکه‌ها → شکل معتبر RichText (رشته یا آرایه)."""
+    merged = []
+    for x in parts:
+        if isinstance(x, str):
+            if not x:
+                continue
+            if merged and isinstance(merged[-1], str):
+                merged[-1] += x
+                continue
+        merged.append(x)
+    if not merged:
+        return ""
+    return merged[0] if len(merged) == 1 else merged
+
+
+def md_inline(text: str):
+    """مارک‌داون درون‌خطی → RichText (لینک، اسپویلر، بولد، کد، …)."""
+    if not text:
+        return ""
+    out, pos = [], 0
+    for m in MD_INLINE.finditer(text):
+        if m.start() > pos:
+            out.append(text[pos:m.start()])
+        kind, v = m.lastgroup, m.group(0)
+        if kind == "code":
+            out.append({"type": "code", "text": v[1:-1]})
+        elif kind == "link":
+            mm = re.match(r"\[([^\]]+)\]\(([^)\s]+)\)", v)
+            out.append({"type": "url", "text": mm.group(1), "url": mm.group(2)})
+        elif kind in ("bold", "strike", "spoiler", "marked"):
+            typ = {"bold": "bold", "strike": "strikethrough",
+                   "spoiler": "spoiler", "marked": "marked"}[kind]
+            out.append({"type": typ, "text": md_inline(v[2:-2])})
+        elif kind == "italic":
+            out.append({"type": "italic", "text": md_inline(v[1:-1])})
+        elif kind == "url":
+            out.append({"type": "url", "text": v, "url": v})
+        elif kind == "mention":
+            out.append({"type": "mention", "text": v, "username": v[1:]})
+        elif kind == "hashtag":
+            out.append({"type": "hashtag", "text": v, "hashtag": v[1:]})
+        pos = m.end()
+    if pos < len(text):
+        out.append(text[pos:])
+    return _collapse(out)
+
+
+def _blocks_plain(text: str):
+    return md_blocks(text)
+
+
+def md_blocks(text: str):
+    """مارک‌داون بلوکی → فهرست بلوک‌های rich (پاراگراف، تیتر، لیست، نقل‌قول، کد)."""
+    lines = text.split("\n")
+    blocks, para, i = [], [], 0
+
+    def flush():
+        nonlocal para
+        if para:
+            blocks.append({"type": "paragraph", "text": md_inline("\n".join(para))})
+            para = []
+
+    while i < len(lines):
+        raw = lines[i]
+        s = raw.strip()
+
+        # بلوک کد
+        if s.startswith("```"):
+            flush()
+            lang = s[3:].strip()
+            body, i = [], i + 1
+            while i < len(lines) and not lines[i].strip().startswith("```"):
+                body.append(lines[i])
+                i += 1
+            i += 1
+            b = {"type": "pre", "text": "\n".join(body)}
+            if lang:
+                b["language"] = lang
+            blocks.append(b)
+            continue
+
+        if not s:
+            flush()
+            i += 1
+            continue
+
+        m = re.match(r"^(#{1,6})\s+(.*)$", s)
+        if m:
+            flush()
+            blocks.append({"type": "heading", "text": md_inline(m.group(2)),
+                           "size": len(m.group(1))})
+            i += 1
+            continue
+
+        if re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", s):
+            flush()
+            blocks.append({"type": "divider"})
+            i += 1
+            continue
+
+        if s.startswith(">"):
+            flush()
+            body = []
+            while i < len(lines) and lines[i].strip().startswith(">"):
+                body.append(re.sub(r"^\s*>\s?", "", lines[i]))
+                i += 1
+            blocks.append({"type": "blockquote",
+                           "blocks": [{"type": "paragraph", "text": md_inline("\n".join(body))}]})
+            continue
+
+        if _BULLET.match(s):
+            flush()
+            items = []
+            while i < len(lines):
+                mm = _BULLET.match(lines[i].strip())
+                if not mm:
+                    break
+                items.append({"blocks": [{"type": "paragraph", "text": md_inline(mm.group(1))}]})
+                i += 1
+            blocks.append({"type": "list", "items": items})
+            continue
+
+        para.append(raw)
+        i += 1
+
+    flush()
+    return blocks
+
+
+# ---------- تبدیل entity های تلگرام (بولد/لینک/اسپویلری که با اپ زده شده) ----------
+
+_ENT_MAP = {
+    "bold": "bold", "italic": "italic", "underline": "underline",
+    "strikethrough": "strikethrough", "spoiler": "spoiler", "marked": "marked",
+    "code": "code", "pre": "code",
+}
+
+
+def _u16_index(text: str):
+    """نقشهٔ offset یوانیکد UTF-16 → ایندکس پایتون."""
+    idx, c = {}, 0
+    for i, ch in enumerate(text):
+        idx[c] = i
+        c += 2 if ord(ch) > 0xFFFF else 1
+    idx[c] = len(text)
+    return idx
+
+
+def normalize_entities(text: str, ents) -> list:
+    """entity های تلگرام → بازه‌های ایندکس پایتون."""
+    if not ents:
+        return []
+    umap = _u16_index(text)
+
+    def conv(off):
+        while off > 0 and off not in umap:
+            off -= 1
+        return umap.get(off, 0)
+
+    out = []
+    for e in ents:
+        typ = e.get("type")
+        s, ln = e.get("offset", 0), e.get("length", 0)
+        if not ln:
+            continue
+        a, b = conv(s), conv(s + ln)
+        if b <= a:
+            continue
+        out.append({"s": a, "e": b, "type": typ,
+                    "url": e.get("url"),
+                    "custom_emoji_id": e.get("custom_emoji_id")})
+    out.sort(key=lambda x: (x["s"], -x["e"]))
+    return out
+
+
+def _wrap(e, child, text):
+    typ = e["type"]
+    if typ in _ENT_MAP:
+        return {"type": _ENT_MAP[typ], "text": child}
+    if typ == "text_link":
+        return {"type": "url", "text": child, "url": e.get("url") or text}
+    if typ == "url":
+        return {"type": "url", "text": child, "url": e.get("url") or text}
+    if typ == "email":
+        return {"type": "email_address", "text": child, "email_address": text}
+    if typ == "phone_number":
+        return {"type": "phone_number", "text": child, "phone_number": text}
+    if typ == "mention":
+        return {"type": "mention", "text": child, "username": text.lstrip("@")}
+    if typ == "hashtag":
+        return {"type": "hashtag", "text": child, "hashtag": text.lstrip("#")}
+    if typ == "custom_emoji" and e.get("custom_emoji_id"):
+        return {"type": "custom_emoji", "custom_emoji_id": e["custom_emoji_id"],
+                "alternative_text": text}
+    return child  # text_mention و بقیه: متن ساده می‌ماند
+
+
+def _nest(text: str, ents: list):
+    """entity های تودرتو → RichText."""
+    out, pos, i = [], 0, 0
+    while i < len(ents):
+        e = ents[i]
+        if e["s"] < pos:
+            i += 1
+            continue
+        if e["s"] > pos:
+            out.append(text[pos:e["s"]])
+        inner = [x for x in ents[i + 1:] if x["s"] >= e["s"] and x["e"] <= e["e"]]
+        body = text[e["s"]:e["e"]]
+        child = _nest(body, [{"s": x["s"] - e["s"], "e": x["e"] - e["s"],
+                              "type": x["type"], "url": x["url"],
+                              "custom_emoji_id": x["custom_emoji_id"]} for x in inner])
+        out.append(_wrap(e, child if child else body, body))
+        pos = e["e"]
+        i += 1 + len(inner)
+    if pos < len(text):
+        out.append(text[pos:])
+    return _collapse(out)
+
+
+def caption_to_blocks(text: str, ents=None) -> list:
+    """کپشن کاربر → بلوک‌های rich.
+
+    اول entity های خود تلگرام (چیزی که با دکمه‌های اپ فرمت کرده)،
+    بعد مارک‌داون دستی. لینک‌ها در هر دو حالت واقعاً کلیک‌پذیر می‌شوند.
+    """
+    text = text or ""
+    if not text.strip():
+        return []
+
+    ranges = normalize_entities(text, ents) if ents else []
+
+    if ranges:
+        quotes = [r for r in ranges if r["type"] in ("blockquote", "expandable_blockquote")]
+        if quotes:
+            blocks, pos = [], 0
+            for q in sorted(quotes, key=lambda x: x["s"]):
+                if q["s"] > pos:
+                    blocks.extend(md_blocks(text[pos:q["s"]]))
+                inner = [{"s": x["s"] - q["s"], "e": x["e"] - q["s"], "type": x["type"],
+                          "url": x["url"], "custom_emoji_id": x["custom_emoji_id"]}
+                         for x in ranges
+                         if x is not q and x["s"] >= q["s"] and x["e"] <= q["e"]]
+                body = text[q["s"]:q["e"]]
+                kind = "expandable_blockquote" if q["type"] == "expandable_blockquote" else "blockquote"
+                blocks.append({"type": kind, "blocks": [
+                    {"type": "paragraph", "text": _nest(body, inner) or body}]})
+                pos = q["e"]
+            if pos < len(text):
+                blocks.extend(md_blocks(text[pos:]))
+            return blocks
+
+        return [{"type": "paragraph", "text": _nest(text, ranges) or text}]
+
+    return md_blocks(text)
+
+
+def caption_entities_of(message) -> list:
+    """entity های کپشن/متن پیام کاربر را به dict ساده تبدیل می‌کند."""
+    src = list(getattr(message, "caption_entities", None)
+               or getattr(message, "entities", None) or [])
+    out = []
+    for e in src:
+        out.append({
+            "type": getattr(e, "type", None),
+            "offset": getattr(e, "offset", 0),
+            "length": getattr(e, "length", 0),
+            "url": getattr(e, "url", None),
+            "custom_emoji_id": getattr(e, "custom_emoji_id", None),
+        })
+    return out
+
+
+def build_rich_message(photos, caption: str, style: str = "block", entities=None) -> dict:
     """ساخت پیام rich.
 
-    style="block"   → متن کپشن به‌صورت بلوک متن معمولی زیر کاروسل
-                      (رنگ متن عادی است و در تم تاریک خوانا می‌ماند)
+    style="rich"    → کپشن با فرمت کامل تلگرام (لینک، اسپویلر، بولد، لیست، نقل‌قول)
+    style="block"   → متن ساده زیر کاروسل (رنگ عادی، خوانا در تم تاریک)
     style="caption" → متن به‌عنوان کپشن خودِ اسلایدشو (رنگ کم‌رنگ تلگرام)
     """
     slides = [
@@ -421,10 +720,12 @@ def build_rich_message(photos, caption: str, style: str = "block") -> dict:
     show = {"type": "slideshow", "blocks": slides}
     text = bidi_fix(caption) if caption else ""
 
-    if style == "caption":
-        if text:
-            show["caption"] = {"text": text}
+    if style == "rich":
+        blocks = [show] + caption_to_blocks(caption, entities)
+    elif style == "caption":
         blocks = [show]
+        if text:
+            show["caption"] = {"text": text[:CAPTION_HARD]}
     else:
         blocks = [show]
         if text:
@@ -469,7 +770,8 @@ async def publish_carousel(context, cid: int, dest) -> tuple:
     except Exception:
         pass
 
-    ok = await send_carousel(context, dest_id, d["photos"], d["captions"], with_menu=False)
+    ok = await send_carousel(context, dest_id, d["photos"], d["captions"],
+                             with_menu=False, entities=d.get("caption_entities"))
     if ok:
         remember_destination(context, dest_id, title)
         return True, title, None
@@ -508,14 +810,14 @@ def get_scheduled(app) -> list:
     return app.bot_data.setdefault("scheduled", [])
 
 
-async def send_rich_photos(bot, chat_id, photos, caption: str) -> bool:
+async def send_rich_photos(bot, chat_id, photos, caption: str, entities=None) -> bool:
     """ارسال کاروسل نیتیو بدون نیاز به context (برای زمان‌بند)."""
     if len(photos) >= 2:
-        for style in (["block", "caption"] if caption else ["block"]):
+        for style in (["rich", "block", "caption"] if caption else ["block"]):
             try:
                 await tg_api("sendRichMessage", {
                     "chat_id": chat_id,
-                    "rich_message": build_rich_message(photos, caption, style),
+                    "rich_message": build_rich_message(photos, caption, style, entities),
                 })
                 return True
             except Exception as e:
@@ -542,7 +844,8 @@ async def scheduler_loop(app):
                 due = [j for j in jobs if j.get("when", 0) <= now]
                 for job in due:
                     ok = await send_rich_photos(
-                        app.bot, job["chat_id"], job["photos"], job.get("caption", ""))
+                        app.bot, job["chat_id"], job["photos"],
+                        job.get("caption", ""), job.get("entities"))
                     jobs.remove(job)
                     save_state(app)
                     try:
@@ -570,6 +873,7 @@ def add_scheduled(context, cid: int, dest, when: float, user_id: int):
         "title": None,
         "photos": list(d["photos"]),
         "caption": carousel_caption(d),
+        "entities": list(d.get("caption_entities") or []),
         "when": when,
         "user_id": user_id,
     }
@@ -591,12 +895,14 @@ async def refresh_carousel(context, cid: int) -> bool:
                 await context.bot.delete_message(chat_id=d["chat_id"], message_id=d["message_id"])
             except Exception:
                 pass
-            return await send_carousel(context, d["chat_id"], d["photos"], d["captions"])
+            return await send_carousel(context, d["chat_id"], d["photos"], d["captions"],
+                                       entities=d.get("caption_entities"))
         payload = {
             "chat_id": d["chat_id"],
             "message_id": d["message_id"],
             "rich_message": build_rich_message(
-                d["photos"], carousel_caption(d), d.get("caption_style", "block")),
+                d["photos"], carousel_caption(d), d.get("caption_style", "rich"),
+                d.get("caption_entities")),
             "reply_markup": rich_menu_markup(cid),
         }
         try:
@@ -703,7 +1009,7 @@ async def prepared_photo(context, file_id: str, idx: int, n: int):
 def slide_caption(d: dict, idx: int):
     caps = d["captions"]
     if idx < len(caps) and caps[idx].strip():
-        return bidi_fix(caps[idx][:MAX_CAPTION])
+        return bidi_fix(caps[idx][:CAPTION_HARD])
     return None
 
 
@@ -750,19 +1056,21 @@ async def render_slide(context, cid: int, chat_id: int, message_id: int) -> bool
     return True
 
 
-async def send_carousel(context, chat_id, photos, captions, with_menu: bool = True) -> bool:
+async def send_carousel(context, chat_id, photos, captions, with_menu: bool = True, entities=None) -> bool:
     """کاروسل می‌فرستد: ترجیحاً نیتیو تلگرام (rich slideshow)، وگرنه حالت دکمه‌ای."""
-    cid = create_carousel(context, photos, captions)
+    cid = create_carousel(context, photos, captions, entities)
     d = store(context)[cid]
     n = len(d["photos"])
     caption = carousel_caption(d)
 
     # ---- ۱) تلاش برای کاروسل نیتیو ----
     if RICH_MODE != "off" and n >= 2:
-        for style in (["block", "caption"] if caption else ["block"]):
+        styles = (["rich", "block", "caption"] if caption else ["block"])
+        for style in styles:
             payload = {
                 "chat_id": chat_id,
-                "rich_message": build_rich_message(d["photos"], caption, style),
+                "rich_message": build_rich_message(
+                    d["photos"], caption, style, d.get("caption_entities")),
             }
             if with_menu:
                 payload["reply_markup"] = rich_menu_markup(cid)
@@ -808,9 +1116,9 @@ def album_chunks(bot, chat_id, photos, caption: str = "", captions=None):
         cap = None
         if captions:
             if i < len(captions) and captions[i].strip():
-                cap = captions[i][:MAX_CAPTION]
+                cap = captions[i][:CAPTION_HARD]
         elif caption and not any(groups):
-            cap = caption[:MAX_CAPTION] if i == 0 else None
+            cap = caption[:CAPTION_HARD] if i == 0 else None
         cur.append(InputMediaPhoto(media=fid, caption=cap))
         if len(cur) == ALBUM_CHUNK:
             groups.append(cur)
@@ -860,7 +1168,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"1️⃣ عکس‌ها رو بفرست (تا {MAX_PHOTOS} تا)\n"
         "2️⃣ دکمه «🎬 ساخت کاروسل» رو بزن\n"
         "3️⃣ خود تلگرام کاروسل رو می‌سازه — با فلش و نقطه ورق می‌خوره\n"
-        "4️⃣ «✏️ کپشن این اسلاید» برای نوشتن متن روی همون عکس\n"
+        "4️⃣ «✏️ کپشن کاروسل» برای نوشتن متن — با <b>لینک، اسپویلر، بولد</b> و بقیهٔ فرمت‌های تلگرام\n"
         "5️⃣ «📤 انتشار» برای فرستادن به کانال یا گروه (بدون نام تو)\n\n"
         "دستورها:\n"
         "/start — شروع\n"
@@ -907,7 +1215,9 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     file_id = update.message.photo[-1].file_id
-    cap = (update.message.caption or "").strip()
+    raw_cap = update.message.caption or ""
+    cap_ents = caption_entities_of(update.message) if raw_cap else []
+    cap = raw_cap if cap_ents else raw_cap.strip()
 
     # --- افزودن عکس به کاروسل موجود ---
     if s["pending"] and s["pending"]["action"] == "add":
@@ -922,6 +1232,8 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         d["photos"].append(file_id)
         d["captions"].append(cap)
+        if cap_ents:
+            d["caption_entities"] = cap_ents
         d["idx"] = len(d["photos"]) - 1
         save_state(context)
         await refresh_carousel(context, cid)
@@ -945,6 +1257,7 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if cap:
         # کپشنی که همراه عکس آمده، کپشن کل کاروسل می‌شود
         s["captions"] = [cap] * n
+        s["caption_entities"] = cap_ents
     await update_status(
         context,
         update.effective_chat.id,
@@ -961,7 +1274,10 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update.effective_user.id):
         return
     s = get_session(context)
-    text = (update.message.text or "").strip()
+    raw_text = update.message.text or ""
+    ents = caption_entities_of(update.message)
+    # اگر کاربر متن را فرمت کرده بود، فاصله‌ها را نگه می‌داریم تا offset ها جابه‌جا نشوند
+    text = raw_text if (ents and any(e["type"] != "bot_command" for e in ents)) else raw_text.strip()
     pending = s["pending"]
 
     if not pending:
@@ -981,6 +1297,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # --- کپشن همه اسلایدها (قبل از ساخت — cid ندارد) ---
     if action == "cap_all":
         s["captions"] = [text[:MAX_CAPTION]] * len(s["photos"])
+        s["caption_entities"] = ents if text.strip() else []
         s["state"] = "collecting"
         await update_status(
             context, update.effective_chat.id,
@@ -1036,6 +1353,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "cap":
         # یک کپشن واحد برای کل کاروسل
         d["captions"] = [text[:MAX_CAPTION]] * len(d["photos"])
+        d["caption_entities"] = ents if text.strip() else []
         save_state(context)
         ok = await refresh_carousel(context, cid)
         await update.message.reply_text(
@@ -1081,11 +1399,13 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             while len(s["captions"]) < len(s["photos"]):
                 s["captions"].append("")
-            ok = await send_carousel(context, query.message.chat_id, s["photos"], s["captions"])
+            ok = await send_carousel(context, query.message.chat_id, s["photos"], s["captions"],
+                                     entities=s.get("caption_entities"))
             if ok:
                 # مجموعه قبلی پاک می‌شود تا کاروسل بعدی از صفر شروع شود
                 s["photos"] = []
                 s["captions"] = []
+                s["caption_entities"] = []
                 s["state"] = "idle"
                 s["pending"] = None
                 s["status_message_id"] = None
@@ -1212,6 +1532,9 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await ack(query)
         await query.message.reply_text(
             "✏️ کپشن کاروسل رو بفرست (یک متن برای کل کاروسل):\n\n"
+            "🔗 <b>لینک</b>  •  <code>||اسپویلر||</code>  •  <code>**بولد**</code>\n"
+            "<code>*ایتالیک*</code>  •  <code>~~خط‌خورده~~</code>  •  <code>`کد`</code>\n"
+            "<code>&gt; نقل‌قول</code>  •  <code>- لیست</code>  •  <code># تیتر</code>\n\n"
             f"متن فعلی: {cur or '(خالی)'}\n\n"
             "برای خالی کردن کپشن، یک نقطه (.) بفرست.",
         )
