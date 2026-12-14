@@ -93,6 +93,7 @@ except ValueError:
 
 # تلگرام در آلبوم ساده حداکثر ۱۰ عکس قبول می‌کند → برای بیشتر، تکه‌تکه می‌فرستیم
 ALBUM_CHUNK = 10
+BOT_VERSION = "v6 — هر لینکی کار می‌کنه"
 MAX_CAPTION = 4096      # سقف ذخیره‌سازی کپشن (پیام rich تا ۳۲٬۷۶۸ کاراکتر اجازه می‌دهد)
 CAPTION_HARD = 1024     # سقف کپشن رسانه در تلگرام (برای حالت جایگزین)
 
@@ -450,10 +451,15 @@ async def tg_api(method: str, payload: dict) -> dict:
 
 
 def carousel_caption(d: dict) -> str:
-    """کپشن مشترک کاروسل = اولین کپشن غیرخالی."""
+    """کپشن مشترک کاروسل = اولین کپشن غیرخالی.
+
+    ⚠️ اگر کاربر متن را فرمت کرده باشد، فاصله‌ها دست‌نخورده می‌مانند تا
+    offset های entity ها جابه‌جا نشوند و لینک‌ها سر جایشان بمانند.
+    """
+    has_ents = bool(d.get("caption_entities"))
     for c in d.get("captions", []):
         if c and c.strip():
-            return c.strip()[:MAX_CAPTION]
+            return (c[:MAX_CAPTION]) if has_ents else c.strip()[:MAX_CAPTION]
     return ""
 
 
@@ -462,20 +468,64 @@ def carousel_caption(d: dict) -> str:
 # کپشن به RichText واقعی تلگرام تبدیل می‌شود: لینک، اسپویلر، بولد، ایتالیک،
 # کد، نقل‌قول، لیست، تیتر و ... — نه متن ساده.
 
+# هر مدل لینکی: با پروتکل، بدون پروتکل، www، آی‌پی، ایمیل، تلگرام، تل، …
+LINK_RE = r"""(?:[A-Za-z][A-Za-z0-9+.\-]{1,15}://|mailto:|tel:)[^\s<>"'`]{2,}"""
+
 MD_INLINE = re.compile(
     r"(?P<code>`[^`\n]+`)"
     r"|(?P<link>\[[^\]\n]+\]\([^)\s]+\))"
+    r"|(?P<angle><[^\s<>]+>)"
     r"|(?P<bold>\*\*[^\n]+?\*\*|__[^\n]+?__)"
     r"|(?P<strike>~~[^\n]+?~~)"
     r"|(?P<spoiler>\|\|[^\n]+?\|\|)"
     r"|(?P<marked>==[^\n]+?==)"
-    r"|(?P<url>https?://[^\s<>)\]]+)"
     r"|(?P<italic>\*[^*\n]+?\*|_[^_\n]+?_)"
+    r"|(?P<scheme>" + LINK_RE + r")"
+    r"|(?P<email>(?<![\w.@])[\w.+\-]{1,64}@(?:[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,24})"
+    r"|(?P<ip>(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?:[/?#][^\s<>\"'`]*)?)"
+    r"|(?P<www>(?<![\w@./:\-])www\.[^\s<>\"'`]+)"
+    r"|(?P<domain>(?<![\w@./:\-])(?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?\.)+"
+    r"(?:[A-Za-z]{2,24}|ایران)(?::\d{1,5})?(?:[/?#][^\s<>\"'`]*)?)"
     r"|(?P<mention>@[A-Za-z0-9_]{4,32})"
     r"|(?P<hashtag>#[^\s#@*_`]+)"
 )
 
 _BULLET = re.compile(r"^(?:[-*+]|\d{1,3}[.)])\s+(.*)$")
+
+# نویسه‌هایی که آخر لینک می‌آیند ولی جزو لینک نیستند
+_URL_TRIM = ".,;:!?؟،؛…»«\"'”’*_~|"
+
+
+def _trim_url(u: str) -> str:
+    u = (u or "").strip()
+    while u and u[-1] in _URL_TRIM:
+        u = u[:-1]
+    for a, b in (("(", ")"), ("[", "]"), ("{", "}")):
+        while u.endswith(b) and u.count(b) > u.count(a):
+            u = u[:-1]
+    while u and u[-1] in _URL_TRIM:
+        u = u[:-1]
+    return u
+
+
+def url_entity(raw: str, display: str = None):
+    """هر شکل لینکی → entity درست تلگرام (url / ایمیل / تلفن)."""
+    core = _trim_url(raw)
+    if core.startswith("<") and core.endswith(">"):
+        core = _trim_url(core[1:-1])
+    if not core:
+        return display or raw
+    show = display if display is not None else core
+    low = core.lower()
+    if low.startswith("mailto:"):
+        return {"type": "email_address", "text": show, "email_address": core[7:]}
+    if low.startswith("tel:"):
+        return {"type": "phone_number", "text": show, "phone_number": core[4:]}
+    if re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?:[/?#].*)?", core):
+        return {"type": "url", "text": show, "url": "http://" + core}
+    if "://" not in core:
+        core = "https://" + core.lstrip("/")
+    return {"type": "url", "text": show, "url": core}
 
 
 def _collapse(parts):
@@ -507,15 +557,19 @@ def md_inline(text: str):
             out.append({"type": "code", "text": v[1:-1]})
         elif kind == "link":
             mm = re.match(r"\[([^\]]+)\]\(([^)\s]+)\)", v)
-            out.append({"type": "url", "text": mm.group(1), "url": mm.group(2)})
+            out.append(url_entity(mm.group(2), mm.group(1)))
         elif kind in ("bold", "strike", "spoiler", "marked"):
             typ = {"bold": "bold", "strike": "strikethrough",
                    "spoiler": "spoiler", "marked": "marked"}[kind]
             out.append({"type": typ, "text": md_inline(v[2:-2])})
         elif kind == "italic":
             out.append({"type": "italic", "text": md_inline(v[1:-1])})
-        elif kind == "url":
-            out.append({"type": "url", "text": v, "url": v})
+        elif kind in ("scheme", "www", "domain", "ip"):
+            out.append(url_entity(v))
+        elif kind == "angle":
+            out.append(url_entity(v))
+        elif kind == "email":
+            out.append({"type": "email_address", "text": v, "email_address": v})
         elif kind == "mention":
             out.append({"type": "mention", "text": v, "username": v[1:]})
         elif kind == "hashtag":
@@ -658,10 +712,11 @@ def _wrap(e, child, text):
     typ = e["type"]
     if typ in _ENT_MAP:
         return {"type": _ENT_MAP[typ], "text": child}
-    if typ == "text_link":
-        return {"type": "url", "text": child, "url": e.get("url") or text}
-    if typ == "url":
-        return {"type": "url", "text": child, "url": e.get("url") or text}
+    if typ in ("text_link", "url"):
+        u = (e.get("url") or text).strip()
+        if u and not re.match(r"^(https?://|tg://|mailto:|tel:)", u):
+            u = "https://" + u
+        return {"type": "url", "text": child, "url": u}
     if typ == "email":
         return {"type": "email_address", "text": child, "email_address": text}
     if typ == "phone_number":
@@ -736,6 +791,55 @@ def caption_to_blocks(text: str, ents=None) -> list:
     return md_blocks(text)
 
 
+def flatten_parts(parts):
+    """آرایه‌های تودرتوی RichText را به یک لیست تخت تبدیل می‌کند."""
+    out = []
+    if isinstance(parts, list):
+        for x in parts:
+            if isinstance(x, list):
+                out.extend(flatten_parts(x))
+            else:
+                out.append(x)
+    else:
+        out.append(parts)
+    return out
+
+
+def flatten_blocks(blocks: list):
+    """همهٔ بلوک‌ها را در یک متن یک‌پارچه (با فرمت درون‌خطی) جمع می‌کند.
+
+    برای وقتی که تلگرام بلوک‌های پیچیده (لیست/تیتر/نقل‌قول) را قبول نکند،
+    ولی لینک و اسپویلر و بولد باید سر جایشان بمانند.
+    """
+    out = []
+    for b in blocks or []:
+        typ = b.get("type")
+        if typ in ("paragraph", "heading", "pullquote", "footer"):
+            out.append(b.get("text", ""))
+        elif typ == "pre":
+            out.append({"type": "code", "text": b.get("text", "")})
+        elif typ in ("blockquote", "expandable_blockquote"):
+            for ib in b.get("blocks", []):
+                out.append(ib.get("text", ""))
+                out.append("\n")
+        elif typ == "list":
+            for it in b.get("items", []):
+                out.append("• ")
+                for ib in it.get("blocks", []):
+                    out.append(ib.get("text", ""))
+                out.append("\n")
+        elif typ == "divider":
+            out.append("\n")
+        out.append("\n")
+    # حذف خط‌های خالی اضافی از دو سر
+    while out and isinstance(out[0], str) and not out[0].strip():
+        out.pop(0)
+    while out and isinstance(out[-1], str) and not out[-1].strip():
+        out.pop()
+    out = flatten_parts(out)
+    return _collapse(out) if out else ""
+
+
 def caption_entities_of(message) -> list:
     """entity های کپشن/متن پیام کاربر را به dict ساده تبدیل می‌کند."""
     src = list(getattr(message, "caption_entities", None)
@@ -768,6 +872,14 @@ def build_rich_message(photos, caption: str, style: str = "block", entities=None
 
     if style == "rich":
         blocks = [show] + caption_to_blocks(caption, entities)
+    elif style == "para":
+        flat = flatten_blocks(caption_to_blocks(caption, entities))
+        blocks = [show] + ([{"type": "paragraph", "text": flat}] if flat else [])
+    elif style == "richcap":
+        flat = flatten_blocks(caption_to_blocks(caption, entities))
+        blocks = [show]
+        if flat:
+            show["caption"] = {"text": flat}
     elif style == "caption":
         blocks = [show]
         if text:
@@ -859,7 +971,7 @@ def get_scheduled(app) -> list:
 async def send_rich_photos(bot, chat_id, photos, caption: str, entities=None) -> bool:
     """ارسال کاروسل نیتیو بدون نیاز به context (برای زمان‌بند)."""
     if len(photos) >= 2:
-        for style in (["rich", "block", "caption"] if caption else ["block"]):
+        for style in (["rich", "para", "richcap", "block"] if caption else ["block"]):
             try:
                 await tg_api("sendRichMessage", {
                     "chat_id": chat_id,
@@ -1107,6 +1219,23 @@ async def render_slide(context, cid: int, chat_id: int, message_id: int) -> bool
     return True
 
 
+def count_links(node) -> int:
+    """چند لینک/ایمیل/منشن در یک RichText هست؟"""
+    if isinstance(node, list):
+        return sum(count_links(x) for x in node)
+    if isinstance(node, dict):
+        n = 1 if node.get("type") in ("url", "email_address", "phone_number", "mention") else 0
+        return n + count_links(node.get("text"))
+    return 0
+
+
+def _count_links(ents, caption: str) -> int:
+    n = sum(1 for e in (ents or []) if (e or {}).get("type") in ("url", "text_link"))
+    if caption:
+        n = max(n, count_links(caption_to_blocks(caption, ents)))
+    return n
+
+
 async def send_carousel(context, chat_id, photos, captions, with_menu: bool = True,
                         entities=None, creator_id=None) -> bool:
     """کاروسل می‌فرستد: ترجیحاً نیتیو تلگرام (rich slideshow)، وگرنه حالت دکمه‌ای."""
@@ -1117,7 +1246,7 @@ async def send_carousel(context, chat_id, photos, captions, with_menu: bool = Tr
 
     # ---- ۱) تلاش برای کاروسل نیتیو ----
     if RICH_MODE != "off" and n >= 2:
-        styles = (["rich", "block", "caption"] if caption else ["block"])
+        styles = (["rich", "para", "richcap", "block"] if caption else ["block"])
         for style in styles:
             payload = {
                 "chat_id": chat_id,
@@ -1133,7 +1262,9 @@ async def send_carousel(context, chat_id, photos, captions, with_menu: bool = Tr
                 d["chat_id"] = (res.get("chat") or {}).get("id", chat_id)
                 d["message_id"] = res.get("message_id")
                 save_state(context)
-                logger.info("✅ کاروسل نیتیو ارسال شد (%s, style=%s)", d["message_id"], style)
+                n_links = _count_links(d.get("caption_entities"), caption)
+                logger.info("✅ کاروسل نیتیو ارسال شد (%s, style=%s, لینک‌ها=%s)",
+                            d["message_id"], style, n_links)
                 return True
             except Exception as e:
                 logger.warning("sendRichMessage با style=%s نشد: %s", style, e)
@@ -1214,10 +1345,25 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def version_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update.effective_user.id):
+        return
+    await update.message.reply_text(
+        f"🤖 <b>نسخه:</b> <code>{BOT_VERSION}</code>\n"
+        f"🔒 <b>قفل مالک:</b> {'فعال ✅' if OWNER_ID else 'تنظیم نشده ⚠️'}\n"
+        f"🔗 <b>کپشن هوشمند:</b> فعال ✅\n"
+        f"📤 <b>مقصدهای ذخیره‌شده:</b> {len(get_destinations(context))}\n"
+        f"📸 <b>سقف عکس:</b> {MAX_PHOTOS}\n"
+        f"⏰ <b>زمان‌بندی:</b> {len(get_scheduled(context))} مورد در انتظار",
+        parse_mode="HTML",
+    )
+
+
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "ℹ️ <b>چطور کار می‌کنه؟</b>\n\n"
         f"1️⃣ عکس‌ها رو بفرست (تا {MAX_PHOTOS} تا)\n"
+        "🔗 کپشن با لینک/اسپویلر/بولد پشتیبانی می‌شه — نسخه: <code>" + BOT_VERSION + "</code>\n"
         "2️⃣ دکمه «🎬 ساخت کاروسل» رو بزن\n"
         "3️⃣ خود تلگرام کاروسل رو می‌سازه — با فلش و نقطه ورق می‌خوره\n"
         "4️⃣ «✏️ کپشن کاروسل» برای نوشتن متن — با <b>لینک، اسپویلر، بولد</b> و بقیهٔ فرمت‌های تلگرام\n"
@@ -1819,6 +1965,7 @@ def main():
     app.add_handler(CommandHandler("new", start))
     app.add_handler(CommandHandler("carousel", start))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
+    app.add_handler(CommandHandler("version", version_cmd))
     # ⚠️ باید بعد از همه‌ی CommandHandlerها باشد
     app.add_handler(MessageHandler(filters.COMMAND, unknown_command))
 
@@ -1832,7 +1979,7 @@ def main():
         logger.info("🔒 انتشار فقط برای مالک (OWNER_ID=%s) فعال است", OWNER_ID)
     else:
         logger.warning("⚠️ OWNER_ID تنظیم نشده — انتشار در کانال برای همه بسته است")
-    logger.info("🤖 ربات کاروسل اسلایدی شروع به کار کرد...")
+    logger.info("🤖 ربات کاروسل اسلایدی شروع به کار کرد... نسخهٔ %s", BOT_VERSION)
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
