@@ -247,12 +247,26 @@ async def persist_loop(app: Application):
     """هر چند ثانیه اگر تغییری بوده، state را در ریپو کامیت می‌کند."""
     while True:
         await asyncio.sleep(max(20, PERSIST_INTERVAL))
-        app.create_task(scheduler_loop(app))
+        if STATE_PERSIST != "git":
+            continue
+        try:
+            await asyncio.to_thread(_git_push_state)
+        except Exception as e:
+            logger.warning("persist loop error: %s", e)
+
+
+async def post_shutdown(app: Application):
+    """قبل از خاموش شدن (پایان اجرای Actions) وضعیت را ذخیره و پوش می‌کند."""
+    try:
+        save_state(app)
+    except Exception as e:
+        logger.warning("shutdown save failed: %s", e)
     if STATE_PERSIST == "git":
-            try:
-                await asyncio.to_thread(_git_push_state)
-            except Exception as e:
-                logger.warning("persist loop error: %s", e)
+        try:
+            await asyncio.to_thread(_git_push_state)
+            logger.info("💾 وضعیت پیش از خاموش شدن ذخیره شد")
+        except Exception as e:
+            logger.warning("shutdown push failed: %s", e)
 
 
 async def post_init(app: Application):
@@ -1753,6 +1767,7 @@ def main():
         Application.builder()
         .token(BOT_TOKEN)
         .post_init(post_init)
+        .post_shutdown(post_shutdown)
         .build()
     )
 
