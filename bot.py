@@ -64,6 +64,8 @@ ALLOWED_USER_ID = os.getenv("ALLOWED_USER_ID", "").strip()
 # 🔒 مالک ربات: فقط این کاربر می‌تواند «انتشار در کانال» و «حذف» انجام دهد.
 # برای گروه اکیداً پیشنهاد می‌شود این را پر کنی تا بقیه نتوانند در کانالت پست بگذارند.
 OWNER_ID = os.getenv("OWNER_ID", "").strip()
+# (اختیاری) چند ادمین اضافه که اجازهٔ انتشار داشته باشند — با کاما جدا شود
+ADMIN_IDS = {x for x in os.getenv("ADMIN_IDS", "").replace(",", " ").split() if x}
 
 # ---------------- ذخیره‌سازی دائمی ----------------
 # کاروسل‌ها در یک فایل JSON نگه داشته می‌شوند تا بعد از ری‌استارت هم زنده بمانند.
@@ -145,10 +147,33 @@ def is_allowed(user_id: int) -> bool:
 
 
 def is_owner(user_id: int) -> bool:
-    """انتشار در کانال و حذف فقط برای مالک (اگر OWNER_ID تنظیم شده باشد)."""
+    """مالک ربات؟ (اگر OWNER_ID تنظیم نشده باشد، هیچ‌کس مالک نیست — امن‌تر است)"""
     if not OWNER_ID:
-        return True
+        return False
     return str(user_id) == OWNER_ID
+
+
+def can_publish(user_id: int) -> bool:
+    """انتشار در کانال/زمان‌بندی/مدیریت مقصد — فقط مالک (و ادمین‌های اضافه)."""
+    if not OWNER_ID and not ADMIN_IDS:
+        return False          # ⛔ fail-closed: بدون تنظیم، هیچ‌کس منتشر نمی‌کند
+    return is_owner(user_id) or str(user_id) in ADMIN_IDS
+
+
+OWNER_HINT = (
+    "🔒 <b>انتشار در کانال غیرفعاله.</b>\n\n"
+    "برای امنیت، فقط کسی می‌تونه در کانال منتشر کنه که آیدیش در "
+    "<code>OWNER_ID</code> ثبت شده باشه.\n\n"
+    "<b>مدیر ربات چطور تنظیمش کنه؟</b>\n"
+    "۱) آیدی خودت رو از @userinfobot بگیر\n"
+    "۲) برو Settings → Secrets and variables → Actions\n"
+    "۳) New repository secret → Name: <code>OWNER_ID</code> → Value: آیدی عددی\n"
+    "۴) ربات رو یک‌بار دوباره اجرا کن"
+)
+
+
+def publish_denied_text() -> str:
+    return OWNER_HINT if not OWNER_ID else "🔒 فقط مدیر ربات می‌تونه در کانال منتشر کنه."
 
 
 async def ack(query, text: str = None, alert: bool = False):
@@ -279,7 +304,7 @@ async def post_init(app: Application):
         logger.info("💾 ذخیره‌سازی دائمی روی فایل: %s", STATE_FILE)
 
 
-def create_carousel(context, photos, captions, entities=None) -> int:
+def create_carousel(context, photos, captions, entities=None, creator_id=None) -> int:
     """یک کاروسل جدید در حافظه می‌سازد و شناسه‌اش را برمی‌گرداند."""
     d = store(context)
     cid = context.bot_data.get("next_cid", 1)
@@ -288,6 +313,7 @@ def create_carousel(context, photos, captions, entities=None) -> int:
         "photos": list(photos),
         "captions": list(captions),
         "caption_entities": list(entities or []),
+        "owner_id": creator_id,
         "idx": 0,
         "chat_id": None,
         "message_id": None,
@@ -375,18 +401,24 @@ def carousel_kb(cid: int, idx: int, n: int, mode: str = "media") -> InlineKeyboa
     return InlineKeyboardMarkup([row])
 
 
-def menu_kb(cid: int, idx: int, n: int, mode: str = "media") -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
+def menu_kb(cid: int, idx: int, n: int, mode: str = "media", user_id=None,
+            creator_id=None) -> InlineKeyboardMarkup:
+    """منوی ⚙️ — دکمه‌های انتشار فقط برای مالک ربات دیده می‌شوند."""
+    rows = [
         [InlineKeyboardButton("✏️ کپشن کاروسل", callback_data=f"c|{cid}|cap")],
         [
             InlineKeyboardButton("➕ عکس", callback_data=f"c|{cid}|add"),
             InlineKeyboardButton("➖ حذف این اسلاید", callback_data=f"c|{cid}|rem"),
         ],
-        [InlineKeyboardButton("📤 انتشار فوری", callback_data=f"c|{cid}|pub")],
-        [InlineKeyboardButton("⏰ زمان‌بندی انتشار", callback_data=f"c|{cid}|sched")],
-        [InlineKeyboardButton("🗑 پاک کردن کاروسل", callback_data=f"c|{cid}|del")],
-        [InlineKeyboardButton("✖️ بستن", callback_data=f"c|{cid}|close")],
-    ])
+    ]
+    if user_id is not None and can_publish(user_id):
+        rows.append([InlineKeyboardButton("📤 انتشار فوری", callback_data=f"c|{cid}|pub")])
+        rows.append([InlineKeyboardButton("⏰ زمان‌بندی انتشار", callback_data=f"c|{cid}|sched")])
+        rows.append([InlineKeyboardButton("🗑 پاک کردن کاروسل", callback_data=f"c|{cid}|del")])
+    elif creator_id is not None and str(creator_id) == str(user_id):
+        rows.append([InlineKeyboardButton("🗑 پاک کردن کاروسل", callback_data=f"c|{cid}|del")])
+    rows.append([InlineKeyboardButton("✖️ بستن", callback_data=f"c|{cid}|close")])
+    return InlineKeyboardMarkup(rows)
 
 
 # ---------------------------------------------------------------- کاروسل نیتیو
@@ -857,6 +889,11 @@ async def scheduler_loop(app):
                 now = time.time()
                 due = [j for j in jobs if j.get("when", 0) <= now]
                 for job in due:
+                    if not can_publish(job.get("user_id")):
+                        jobs.remove(job)
+                        save_state(app)
+                        logger.warning("scheduled job %s dropped (no permission)", job.get("id"))
+                        continue
                     ok = await send_rich_photos(
                         app.bot, job["chat_id"], job["photos"],
                         job.get("caption", ""), job.get("entities"))
@@ -1070,9 +1107,10 @@ async def render_slide(context, cid: int, chat_id: int, message_id: int) -> bool
     return True
 
 
-async def send_carousel(context, chat_id, photos, captions, with_menu: bool = True, entities=None) -> bool:
+async def send_carousel(context, chat_id, photos, captions, with_menu: bool = True,
+                        entities=None, creator_id=None) -> bool:
     """کاروسل می‌فرستد: ترجیحاً نیتیو تلگرام (rich slideshow)، وگرنه حالت دکمه‌ای."""
-    cid = create_carousel(context, photos, captions, entities)
+    cid = create_carousel(context, photos, captions, entities, creator_id)
     d = store(context)[cid]
     n = len(d["photos"])
     caption = carousel_caption(d)
@@ -1377,8 +1415,8 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # --- انتشار ---
     if action == "pub":
-        if not is_owner(update.effective_user.id):
-            await update.message.reply_text("🔒 فقط مدیر ربات می‌تونه در کانال منتشر کنه.")
+        if not can_publish(update.effective_user.id):
+            await update.message.reply_text(publish_denied_text(), parse_mode="HTML")
             return
         dest = text
         ok, title, _ = await publish_carousel(context, cid, dest)
@@ -1414,7 +1452,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             while len(s["captions"]) < len(s["photos"]):
                 s["captions"].append("")
             ok = await send_carousel(context, query.message.chat_id, s["photos"], s["captions"],
-                                     entities=s.get("caption_entities"))
+                                     entities=s.get("caption_entities"),
+                                     creator_id=update.effective_user.id)
             if ok:
                 # مجموعه قبلی پاک می‌شود تا کاروسل بعدی از صفر شروع شود
                 s["photos"] = []
@@ -1523,7 +1562,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text(
             f"⚙️ <b>گزینه‌های کاروسل</b> — اسلاید {d['idx'] + 1} از {n}",
             parse_mode="HTML",
-            reply_markup=menu_kb(cid, d["idx"], n, d.get("mode", "media")),
+            reply_markup=menu_kb(cid, d["idx"], n, d.get("mode", "media"),
+                                 update.effective_user.id, d.get("owner_id")),
         )
         return
 
@@ -1599,8 +1639,11 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_allowed(update.effective_user.id):
             await ack(query, "⛔ اجازه نداری.", True)
             return
-        if not is_owner(update.effective_user.id):
-            await ack(query, "🔒 فقط مدیر ربات می‌تونه کاروسل رو پاک کنه.", True)
+        _d = store(context).get(cid) or {}
+        _creator = _d.get("owner_id")
+        if not (can_publish(update.effective_user.id)
+                or ( _creator is not None and str(_creator) == str(update.effective_user.id))):
+            await ack(query, "🔒 فقط مدیر ربات یا سازندهٔ همین کاروسل می‌تونه پاکش کنه.", True)
             return
         try:
             await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
@@ -1616,7 +1659,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_allowed(update.effective_user.id):
             await ack(query, "⛔ اجازه نداری.", True)
             return
-        if not is_owner(update.effective_user.id):
+        if not can_publish(update.effective_user.id):
             await ack(query, "🔒 فقط مدیر ربات می‌تونه در کانال منتشر کنه.", True)
             return
         dests = get_destinations(context)
@@ -1640,7 +1683,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_allowed(update.effective_user.id):
             await ack(query, "⛔ اجازه نداری.", True)
             return
-        if not is_owner(update.effective_user.id):
+        if not can_publish(update.effective_user.id):
             await ack(query, "🔒 فقط مدیر ربات می‌تونه در کانال منتشر کنه.", True)
             return
         await ack(query, "⏳ در حال ارسال…")
@@ -1663,7 +1706,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # ---- زمان‌بندی: انتخاب مقصد ----
     if act == "sched":
-        if not is_owner(update.effective_user.id):
+        if not can_publish(update.effective_user.id):
             await ack(query, "🔒 فقط مدیر ربات می‌تونه زمان‌بندی کنه.", True)
             return
         dests = get_destinations(context)
@@ -1678,7 +1721,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if act == "snew":
-        if not is_owner(update.effective_user.id):
+        if not can_publish(update.effective_user.id):
             await ack(query, "🔒 اجازه نداری.", True)
             return
         s["pending"] = {"action": "sched_dest", "cid": cid}
@@ -1691,7 +1734,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if act == "sd":
-        if not is_owner(update.effective_user.id):
+        if not can_publish(update.effective_user.id):
             await ack(query, "🔒 اجازه نداری.", True)
             return
         s["sched_dest"] = extra
@@ -1709,7 +1752,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if act in ("st", "stc"):
-        if not is_owner(update.effective_user.id):
+        if not can_publish(update.effective_user.id):
             await ack(query, "🔒 اجازه نداری.", True)
             return
         dest = s.get("sched_dest")
@@ -1738,7 +1781,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if act == "newdest":
-        if not is_owner(update.effective_user.id):
+        if not can_publish(update.effective_user.id):
             await ack(query, "🔒 فقط مدیر ربات می‌تونه در کانال منتشر کنه.", True)
             return
         s["pending"] = {"action": "pub", "cid": cid}
@@ -1785,6 +1828,10 @@ def main():
 
     app.add_error_handler(error_handler)
 
+    if OWNER_ID:
+        logger.info("🔒 انتشار فقط برای مالک (OWNER_ID=%s) فعال است", OWNER_ID)
+    else:
+        logger.warning("⚠️ OWNER_ID تنظیم نشده — انتشار در کانال برای همه بسته است")
     logger.info("🤖 ربات کاروسل اسلایدی شروع به کار کرد...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
