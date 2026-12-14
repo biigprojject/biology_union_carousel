@@ -93,7 +93,7 @@ except ValueError:
 
 # تلگرام در آلبوم ساده حداکثر ۱۰ عکس قبول می‌کند → برای بیشتر، تکه‌تکه می‌فرستیم
 ALBUM_CHUNK = 10
-BOT_VERSION = "v8 — همهٔ لینک‌ها"
+BOT_VERSION = "v9 — عیب‌یابی"
 MAX_CAPTION = 4096      # سقف ذخیره‌سازی کپشن (پیام rich تا ۳۲٬۷۶۸ کاراکتر اجازه می‌دهد)
 CAPTION_HARD = 1024     # سقف کپشن رسانه در تلگرام (برای حالت جایگزین)
 
@@ -1574,7 +1574,26 @@ def _test_image(n: int) -> io.BytesIO:
     return bio
 
 
-async def run_caption_test(context, chat_id: int, text: str) -> str:
+def analyze_caption(text: str, ents=None) -> dict:
+    """اطلاعات تشخیصی: چه چیزی واقعاً به ربات رسیده است؟"""
+    types = {}
+    for e in (ents or []):
+        ty = (e or {}).get("type") or "?"
+        types[ty] = types.get(ty, 0) + 1
+    md_links = len(re.findall(r"\[[^\]\n]+\]\([^)\s]+\)", text or ""))
+    bare = len(re.findall(r"(?:https?://|tg://|www\.)", text or ""))
+    blocks = caption_to_blocks(text, ents)
+    return {
+        "len": len(text or ""),
+        "types": types,
+        "md_links": md_links,
+        "bare": bare,
+        "links": count_links(blocks),
+        "blocks": [b.get("type") for b in blocks],
+    }
+
+
+async def run_caption_test(context, chat_id: int, text: str, ents=None) -> str:
     """کپشن را با همهٔ سطوح امتحان می‌کند و می‌گوید کدام‌ها کار می‌کنند."""
     fids, helpers = [], []
     try:
@@ -1594,7 +1613,7 @@ async def run_caption_test(context, chat_id: int, text: str) -> str:
     }
     for style in ("rich", "para", "richcap", "block"):
         payload = {"chat_id": chat_id,
-                   "rich_message": build_rich_message(fids, text, style)}
+                   "rich_message": build_rich_message(fids, text, style, ents)}
         try:
             res = await tg_api("sendRichMessage", payload)
             rows.append(f"✅ {names[style]}")
@@ -1613,10 +1632,24 @@ async def run_caption_test(context, chat_id: int, text: str) -> str:
         except Exception:
             pass
 
-    links = count_links(caption_to_blocks(text))
-    return ("🧪 <b>نتیجهٔ تست کپشن</b>\n"
-            f"لینک‌های شناسایی‌شده: <b>{links}</b>\n\n" + "\n".join(rows) +
-            "\n\n👉 هر خطی که ❌ خورد، متن خطایش را بفرست.")
+    info = analyze_caption(text, ents)
+    ents_line = "، ".join(f"{k}={v}" for k, v in sorted(info["types"].items())) or "هیچ"
+    sample = (text or "").strip().replace("<", "&lt;").replace(">", "&gt;")[:180]
+    return (
+        f"🧪 <b>تست کپشن</b> — نسخهٔ <code>{BOT_VERSION}</code>\n\n"
+        f"📏 طول متن: <b>{info['len']}</b>\n"
+        f"🏷 entity های تلگرام ({sum(info['types'].values())}): <code>{ents_line}</code>\n"
+        f"🔗 لینک مارک‌داونی <code>[متن](آدرس)</code>: <b>{info['md_links']}</b>\n"
+        f"🌐 آدرس خالی در متن: <b>{info['bare']}</b>\n"
+        f"➡️ <b>لینک‌های شناسایی‌شده: {info['links']}</b>\n"
+        f"🧱 بلوک‌ها: <code>{'، '.join(info['blocks'])[:120]}</code>\n\n"
+        + "\n".join(rows)
+        + f"\n\n🔍 نمونهٔ متنی که رسیده:\n<code>{sample}</code>"
+        + ("\n\n💡 لینک مارک‌داونی صفر است ولی <code>text_link</code> زیاد داری — "
+           "یعنی تلگرام موقع پیست، مارک‌داون را به لینک واقعی تبدیل کرده. مشکلی نیست، "
+           "ربات همان لینک‌ها را نگه می‌دارد."
+           if info["md_links"] == 0 and info["types"].get("text_link") else "")
+    )
 
 
 async def captest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1662,7 +1695,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "captest":
         s["state"] = "idle"
         note = await update.message.reply_text("⏳ دارم تست می‌کنم…")
-        report = await run_caption_test(context, update.effective_chat.id, text)
+        report = await run_caption_test(context, update.effective_chat.id, text, ents)
         try:
             await note.edit_text(report, parse_mode="HTML")
         except Exception:
