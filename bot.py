@@ -93,7 +93,7 @@ except ValueError:
 
 # تلگرام در آلبوم ساده حداکثر ۱۰ عکس قبول می‌کند → برای بیشتر، تکه‌تکه می‌فرستیم
 ALBUM_CHUNK = 10
-BOT_VERSION = "v6 — هر لینکی کار می‌کنه"
+BOT_VERSION = "v7 — تست کپشن"
 MAX_CAPTION = 4096      # سقف ذخیره‌سازی کپشن (پیام rich تا ۳۲٬۷۶۸ کاراکتر اجازه می‌دهد)
 CAPTION_HARD = 1024     # سقف کپشن رسانه در تلگرام (برای حالت جایگزین)
 
@@ -295,9 +295,48 @@ async def post_shutdown(app: Application):
             logger.warning("shutdown push failed: %s", e)
 
 
+def _latest_commit_sha(repo: str, token: str):
+    url = f"https://api.github.com/repos/{repo}/commits/main"
+    headers = {"Accept": "application/vnd.github+json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return (json.loads(r.read().decode("utf-8")) or {}).get("sha")
+    except Exception as e:
+        logger.warning("update check failed: %s", e)
+        return None
+
+
+async def update_watch(app: Application):
+    """اگر در ریپو کد تازه‌تری آپلود شد، ربات خودش را ری‌استارت می‌کند."""
+    sha = os.getenv("GITHUB_SHA", "").strip()
+    repo = os.getenv("GITHUB_REPOSITORY", "").strip()
+    if not (sha and repo):
+        return  # فقط روی GitHub Actions
+    token = os.getenv("GH_TOKEN", os.getenv("GITHUB_TOKEN", "")).strip()
+    await asyncio.sleep(60)
+    while True:
+        latest = await asyncio.to_thread(_latest_commit_sha, repo, token)
+        if latest and latest != sha:
+            logger.info("🔄 کد تازه‌تری در ریپو هست (%s → %s) — ری‌استارت خودکار",
+                        sha[:7], latest[:7])
+            try:
+                save_state(app)
+                if STATE_PERSIST == "git":
+                    await asyncio.to_thread(_git_push_state)
+            except Exception:
+                pass
+            app.stop_running()
+            return
+        await asyncio.sleep(180)
+
+
 async def post_init(app: Application):
     load_state(app)
     app.create_task(scheduler_loop(app))
+    app.create_task(update_watch(app))
     if STATE_PERSIST == "git":
         app.create_task(persist_loop(app))
         logger.info("💾 ذخیره‌سازی دائمی روی گیت فعال است")
@@ -840,6 +879,30 @@ def flatten_blocks(blocks: list):
     return _collapse(out) if out else ""
 
 
+def plain_caption(text: str) -> str:
+    """کپشن را به متن ساده تبدیل می‌کند ولی آدرس‌ها را دست‌نخورده نگه می‌دارد.
+
+    آخرین سنگر: حتی اگر تلگرام هیچ فرمتی قبول نکند، لینک‌ها به‌صورت
+    آدرس کامل می‌مانند و خودِ تلگرام کلیک‌پذیرشان می‌کند.
+    """
+    if not text:
+        return ""
+    s = re.sub(r"\[([^\]\n]+)\]\(([^)\s]+)\)", r"\1 — \2", text)
+    urls = []
+
+    def keep(m):
+        urls.append(m.group(0))
+        return "\x01%d\x01" % (len(urls) - 1)
+
+    s = re.sub(r"(?:[A-Za-z][A-Za-z0-9+.\-]{1,15}://|www\.)[^\s<>\"'`\x01]+", keep, s)
+    s = re.sub(r"\*\*|__|~~|\|\||==|`", "", s)
+    s = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"\1", s)
+    s = re.sub(r"(?m)^\s*>\s?", "", s)
+    s = re.sub(r"(?m)^#{1,6}\s*", "", s)
+    s = re.sub(r"\x01(\d+)\x01", lambda m: urls[int(m.group(1))], s)
+    return s.strip()
+
+
 def caption_entities_of(message) -> list:
     """entity های کپشن/متن پیام کاربر را به dict ساده تبدیل می‌کند."""
     src = list(getattr(message, "caption_entities", None)
@@ -887,7 +950,7 @@ def build_rich_message(photos, caption: str, style: str = "block", entities=None
     else:
         blocks = [show]
         if text:
-            blocks.append({"type": "paragraph", "text": text})
+            blocks.append({"type": "paragraph", "text": plain_caption(caption)})
 
     rich = {"blocks": blocks}
     if RTL_RE.search(caption or ""):
@@ -1339,6 +1402,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "نقطه‌های پایین — با انگشت یا موس ورق می‌خوره، درست مثل نمونه‌ای که دیدی.\n\n"
         "بعدش می‌تونی کپشن هر اسلاید رو عوض کنی یا کل کاروسل رو <b>بدون دیده شدن نامت</b> "
         "توی کانال/گروه منتشر کنی.\n\n"
+        f"🔗 نسخه: <code>{BOT_VERSION}</code>\n\n"
         "👇 عکس اول رو بفرست:",
         parse_mode="HTML",
         reply_markup=collect_kb(s),
@@ -1466,6 +1530,79 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+
+# ---------------------------------------------------------------- تست کپشن
+
+def _test_image(n: int) -> io.BytesIO:
+    img = Image.new("RGB", (320, 200), (30, 90 + n * 40, 140))
+    d = ImageDraw.Draw(img)
+    d.text((20, 90), f"TEST {n}", fill=(255, 255, 255))
+    bio = io.BytesIO()
+    img.save(bio, format="JPEG", quality=70)
+    bio.seek(0)
+    bio.name = f"t{n}.jpg"
+    return bio
+
+
+async def run_caption_test(context, chat_id: int, text: str) -> str:
+    """کپشن را با همهٔ سطوح امتحان می‌کند و می‌گوید کدام‌ها کار می‌کنند."""
+    fids, helpers = [], []
+    try:
+        for n in (1, 2):
+            msg = await context.bot.send_photo(chat_id=chat_id, photo=_test_image(n))
+            helpers.append(msg.message_id)
+            fids.append(msg.photo[-1].file_id)
+    except Exception as e:
+        return f"❌ ساخت عکس تست نشد: {str(e)[:120]}"
+
+    rows = []
+    names = {
+        "rich": "۱) فرمت کامل (تیتر + نقل‌قول + لیست + لینک)",
+        "para": "۲) یک پاراگراف (بولد، اسپویلر، لینک)",
+        "richcap": "۳) لینک داخل کپشن اسلایدشو",
+        "block": "۴) متن ساده (آدرس خالی)",
+    }
+    for style in ("rich", "para", "richcap", "block"):
+        payload = {"chat_id": chat_id,
+                   "rich_message": build_rich_message(fids, text, style)}
+        try:
+            res = await tg_api("sendRichMessage", payload)
+            rows.append(f"✅ {names[style]}")
+            mid = (res or {}).get("message_id")
+            if mid:
+                try:
+                    await context.bot.delete_message(chat_id=chat_id, message_id=mid)
+                except Exception:
+                    pass
+        except Exception as e:
+            rows.append(f"❌ {names[style]}\n     <code>{str(e)[:110]}</code>")
+
+    for mid in helpers:
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=mid)
+        except Exception:
+            pass
+
+    links = count_links(caption_to_blocks(text))
+    return ("🧪 <b>نتیجهٔ تست کپشن</b>\n"
+            f"لینک‌های شناسایی‌شده: <b>{links}</b>\n\n" + "\n".join(rows) +
+            "\n\n👉 هر خطی که ❌ خورد، متن خطایش را بفرست.")
+
+
+async def captest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update.effective_user.id):
+        return
+    s = get_session(context)
+    s["pending"] = {"action": "captest", "cid": None}
+    s["state"] = "awaiting_text"
+    await update.message.reply_text(
+        "🧪 <b>تست کپشن</b>\n\n"
+        "همون کپشنی که لینک‌هاش خراب می‌شه رو بفرست — "
+        "ربات چهار روش را امتحان می‌کند و می‌گوید کدام کار کرد.",
+        parse_mode="HTML",
+    )
+
+
 # ---------------------------------------------------------------- دریافت متن
 
 async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1491,6 +1628,16 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action = pending["action"]
     cid = pending["cid"]
     s["pending"] = None
+
+    if action == "captest":
+        s["state"] = "idle"
+        note = await update.message.reply_text("⏳ دارم تست می‌کنم…")
+        report = await run_caption_test(context, update.effective_chat.id, text)
+        try:
+            await note.edit_text(report, parse_mode="HTML")
+        except Exception:
+            await update.message.reply_text(report, parse_mode="HTML")
+        return
 
     # --- کپشن همه اسلایدها (قبل از ساخت — cid ندارد) ---
     if action == "cap_all":
@@ -1966,6 +2113,7 @@ def main():
     app.add_handler(CommandHandler("carousel", start))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CommandHandler("version", version_cmd))
+    app.add_handler(CommandHandler("captest", captest_cmd))
     # ⚠️ باید بعد از همه‌ی CommandHandlerها باشد
     app.add_handler(MessageHandler(filters.COMMAND, unknown_command))
 
