@@ -93,7 +93,7 @@ except ValueError:
 
 # تلگرام در آلبوم ساده حداکثر ۱۰ عکس قبول می‌کند → برای بیشتر، تکه‌تکه می‌فرستیم
 ALBUM_CHUNK = 10
-BOT_VERSION = "v10 — لینک‌های پیست‌شده"
+BOT_VERSION = "v11 — کپشن هر اسلاید"
 MAX_CAPTION = 4096      # سقف ذخیره‌سازی کپشن (پیام rich تا ۳۲٬۷۶۸ کاراکتر اجازه می‌دهد)
 CAPTION_HARD = 1024     # سقف کپشن رسانه در تلگرام (برای حالت جایگزین)
 
@@ -344,14 +344,25 @@ async def post_init(app: Application):
         logger.info("💾 ذخیره‌سازی دائمی روی فایل: %s", STATE_FILE)
 
 
-def create_carousel(context, photos, captions, entities=None, creator_id=None) -> int:
-    """یک کاروسل جدید در حافظه می‌سازد و شناسه‌اش را برمی‌گرداند."""
+def create_carousel(context, photos, captions=None, entities=None, creator_id=None,
+                    global_caption=None, slide_captions=None, slide_entities=None) -> int:
+    """کاروسل جدید: کپشن کلی (زیر کاروسل) + کپشن اختیاری برای هر اسلاید."""
     d = store(context)
     cid = context.bot_data.get("next_cid", 1)
     context.bot_data["next_cid"] = cid + 1
+    n = len(photos)
+    slides = list(slide_captions if slide_captions is not None else (captions or []))
+    while len(slides) < n:
+        slides.append("")
+    ents_slides = list(slide_entities or [])
+    while len(ents_slides) < n:
+        ents_slides.append([])
     d[cid] = {
         "photos": list(photos),
-        "captions": list(captions),
+        "captions": slides[:n],
+        "slide_entities": ents_slides[:n],
+        "global_caption": global_caption or "",
+        "global_entities": list(entities or []),
         "caption_entities": list(entities or []),
         "owner_id": creator_id,
         "idx": 0,
@@ -361,6 +372,30 @@ def create_carousel(context, photos, captions, entities=None, creator_id=None) -
     return cid
 
 
+def global_caption_of(d: dict):
+    """(متن، entity) کپشن کلی — با مهاجرت خودکار از ساختار قدیمی."""
+    if "global_caption" in d:
+        return (d.get("global_caption") or "",
+                d.get("global_entities") or d.get("caption_entities") or [])
+    caps = [c for c in (d.get("captions") or []) if c and c.strip()]
+    if len(set(caps)) == 1:
+        return caps[0], d.get("caption_entities") or []
+    return "", []
+
+
+def slide_caption_of(d: dict, idx: int):
+    """(متن، entity) کپشن مخصوص یک اسلاید."""
+    if "global_caption" not in d:
+        caps = d.get("captions") or []
+        if len({c for c in caps if c and c.strip()}) == 1:
+            return "", []          # ساختار قدیمی: کپشن مشترک
+    caps = d.get("captions") or []
+    if 0 <= idx < len(caps) and caps[idx] and caps[idx].strip():
+        ents = d.get("slide_entities") or []
+        return caps[idx], (ents[idx] if idx < len(ents) else [])
+    return "", []
+
+
 def get_session(context: ContextTypes.DEFAULT_TYPE) -> dict:
     """سشن هر کاربر (در گروه هر عضو سشن جدای خودش را دارد)."""
     if "session" not in context.user_data:
@@ -368,6 +403,8 @@ def get_session(context: ContextTypes.DEFAULT_TYPE) -> dict:
             "photos": [],
             "captions": [],
             "caption_entities": [],
+            "global_caption": "",
+            "global_entities": [],
             "state": "idle",   # idle | collecting | awaiting_text
             "cid": None,
             "pending": None,   # {"action": "add"|"cap"|"pub", "cid": int}
@@ -382,6 +419,9 @@ def reset_session(s: dict):
     s["photos"] = []
     s["captions"] = []
     s["caption_entities"] = []
+    s["global_caption"] = ""
+    s["global_entities"] = []
+    s["slide_entities"] = []
     s["state"] = "collecting"
     s["cid"] = None
     s["pending"] = None
@@ -420,7 +460,7 @@ def collect_kb(s: dict) -> InlineKeyboardMarkup:
     if n:
         rows.append([InlineKeyboardButton(f"🎬 ساخت کاروسل ({n} عکس)", callback_data="build")])
         rows.append([
-            InlineKeyboardButton("✏️ کپشن کاروسل", callback_data="cap_all"),
+            InlineKeyboardButton("✏️ کپشن کلی", callback_data="cap_all"),
             InlineKeyboardButton("🗑 حذف آخرین عکس", callback_data="rm_last"),
         ])
         rows.append([InlineKeyboardButton("🖼 ارسال به صورت آلبوم", callback_data="send_album")])
@@ -445,7 +485,8 @@ def menu_kb(cid: int, idx: int, n: int, mode: str = "media", user_id=None,
             creator_id=None) -> InlineKeyboardMarkup:
     """منوی ⚙️ — دکمه‌های انتشار فقط برای مالک ربات دیده می‌شوند."""
     rows = [
-        [InlineKeyboardButton("✏️ کپشن کاروسل", callback_data=f"c|{cid}|cap")],
+        [InlineKeyboardButton("✏️ کپشن کلی (زیر کاروسل)", callback_data=f"c|{cid}|cap")],
+        [InlineKeyboardButton(f"✏️ کپشن اسلاید {idx + 1} از {n}", callback_data=f"c|{cid}|pcap")],
         [
             InlineKeyboardButton("➕ عکس", callback_data=f"c|{cid}|add"),
             InlineKeyboardButton("➖ حذف این اسلاید", callback_data=f"c|{cid}|rem"),
@@ -490,16 +531,14 @@ async def tg_api(method: str, payload: dict) -> dict:
 
 
 def carousel_caption(d: dict) -> str:
-    """کپشن مشترک کاروسل = اولین کپشن غیرخالی.
+    """کپشن کلی کاروسل (متنی که یک‌بار زیر اسلایدشو می‌آید)."""
+    cap, _ = global_caption_of(d)
+    return (cap or "")[:MAX_CAPTION]
 
-    ⚠️ اگر کاربر متن را فرمت کرده باشد، فاصله‌ها دست‌نخورده می‌مانند تا
-    offset های entity ها جابه‌جا نشوند و لینک‌ها سر جایشان بمانند.
-    """
-    has_ents = bool(d.get("caption_entities"))
-    for c in d.get("captions", []):
-        if c and c.strip():
-            return (c[:MAX_CAPTION]) if has_ents else c.strip()[:MAX_CAPTION]
-    return ""
+
+def slides_of(d: dict) -> list:
+    """فهرست (متن، entity) کپشن هر اسلاید."""
+    return [slide_caption_of(d, i) for i in range(len(d.get("photos") or []))]
 
 
 
@@ -998,18 +1037,26 @@ def caption_entities_of(message) -> list:
     return out
 
 
-def build_rich_message(photos, caption: str, style: str = "block", entities=None) -> dict:
+def build_rich_message(photos, caption: str, style: str = "block", entities=None,
+                       slides=None) -> dict:
     """ساخت پیام rich.
 
     style="rich"    → کپشن با فرمت کامل تلگرام (لینک، اسپویلر، بولد، لیست، نقل‌قول)
     style="block"   → متن ساده زیر کاروسل (رنگ عادی، خوانا در تم تاریک)
     style="caption" → متن به‌عنوان کپشن خودِ اسلایدشو (رنگ کم‌رنگ تلگرام)
     """
-    slides = [
-        {"type": "photo", "photo": {"type": "photo", "media": fid}}
-        for fid in photos
-    ]
-    show = {"type": "slideshow", "blocks": slides}
+    slide_blocks = []
+    for i, fid in enumerate(photos):
+        blk = {"type": "photo", "photo": {"type": "photo", "media": fid}}
+        if slides and i < len(slides) and slides[i]:
+            item = slides[i]
+            txt, ents = item if isinstance(item, (tuple, list)) else (item, None)
+            if txt and txt.strip():
+                flat = flatten_blocks(caption_to_blocks(txt, ents))
+                if flat:
+                    blk["caption"] = {"text": flat}
+        slide_blocks.append(blk)
+    show = {"type": "slideshow", "blocks": slide_blocks}
     text = bidi_fix(caption) if caption else ""
 
     if style == "rich":
@@ -1075,7 +1122,7 @@ async def publish_carousel(context, cid: int, dest) -> tuple:
         pass
 
     ok = await send_carousel(context, dest_id, d["photos"], d["captions"],
-                             with_menu=False, entities=d.get("caption_entities"))
+                             with_menu=False, entities=global_caption_of(d)[1])
     if ok:
         remember_destination(context, dest_id, title)
         return True, title, None
@@ -1114,14 +1161,15 @@ def get_scheduled(app) -> list:
     return app.bot_data.setdefault("scheduled", [])
 
 
-async def send_rich_photos(bot, chat_id, photos, caption: str, entities=None) -> bool:
+async def send_rich_photos(bot, chat_id, photos, caption: str, entities=None,
+                           slides=None) -> bool:
     """ارسال کاروسل نیتیو بدون نیاز به context (برای زمان‌بند)."""
     if len(photos) >= 2:
         for style in (["rich", "para", "richcap", "block"] if caption else ["block"]):
             try:
                 await tg_api("sendRichMessage", {
                     "chat_id": chat_id,
-                    "rich_message": build_rich_message(photos, caption, style, entities),
+                    "rich_message": build_rich_message(photos, caption, style, entities, slides),
                 })
                 return True
             except Exception as e:
@@ -1154,7 +1202,7 @@ async def scheduler_loop(app):
                         continue
                     ok = await send_rich_photos(
                         app.bot, job["chat_id"], job["photos"],
-                        job.get("caption", ""), job.get("entities"))
+                        job.get("caption", ""), job.get("entities"), job.get("slides"))
                     jobs.remove(job)
                     save_state(app)
                     try:
@@ -1182,7 +1230,8 @@ def add_scheduled(context, cid: int, dest, when: float, user_id: int):
         "title": None,
         "photos": list(d["photos"]),
         "caption": carousel_caption(d),
-        "entities": list(d.get("caption_entities") or []),
+        "entities": global_caption_of(d)[1],
+        "slides": slides_of(d),
         "when": when,
         "user_id": user_id,
     }
@@ -1211,7 +1260,7 @@ async def refresh_carousel(context, cid: int) -> bool:
             "message_id": d["message_id"],
             "rich_message": build_rich_message(
                 d["photos"], carousel_caption(d), d.get("caption_style", "rich"),
-                d.get("caption_entities")),
+                global_caption_of(d)[1], slides_of(d)),
             "reply_markup": rich_menu_markup(cid),
         }
         try:
@@ -1316,10 +1365,8 @@ async def prepared_photo(context, file_id: str, idx: int, n: int):
 # ---------------------------------------------------------------- نمایش اسلاید
 
 def slide_caption(d: dict, idx: int):
-    caps = d["captions"]
-    if idx < len(caps) and caps[idx].strip():
-        return bidi_fix(caps[idx][:CAPTION_HARD])
-    return None
+    txt, _ = slide_caption_of(d, idx)
+    return bidi_fix(txt[:CAPTION_HARD]) if txt and txt.strip() else None
 
 
 async def render_slide(context, cid: int, chat_id: int, message_id: int) -> bool:
@@ -1383,9 +1430,21 @@ def _count_links(ents, caption: str) -> int:
 
 
 async def send_carousel(context, chat_id, photos, captions, with_menu: bool = True,
-                        entities=None, creator_id=None) -> bool:
+                        entities=None, creator_id=None, global_caption=None,
+                        slides=None) -> bool:
     """کاروسل می‌فرستد: ترجیحاً نیتیو تلگرام (rich slideshow)، وگرنه حالت دکمه‌ای."""
-    cid = create_carousel(context, photos, captions, entities, creator_id)
+    s_texts, s_ents = [], []
+    for item in (slides or []):
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            s_texts.append(item[0] or "")
+            s_ents.append(item[1] or [])
+        else:
+            s_texts.append(item or "")
+            s_ents.append([])
+    cid = create_carousel(context, photos, s_texts or captions, entities, creator_id,
+                          global_caption=global_caption,
+                          slide_captions=s_texts if slides else None,
+                          slide_entities=s_ents)
     d = store(context)[cid]
     n = len(d["photos"])
     caption = carousel_caption(d)
@@ -1397,7 +1456,7 @@ async def send_carousel(context, chat_id, photos, captions, with_menu: bool = Tr
             payload = {
                 "chat_id": chat_id,
                 "rich_message": build_rich_message(
-                    d["photos"], caption, style, d.get("caption_entities")),
+                    d["photos"], caption, style, global_caption_of(d)[1], slides_of(d)),
             }
             if with_menu:
                 payload["reply_markup"] = rich_menu_markup(cid)
@@ -1408,7 +1467,7 @@ async def send_carousel(context, chat_id, photos, captions, with_menu: bool = Tr
                 d["chat_id"] = (res.get("chat") or {}).get("id", chat_id)
                 d["message_id"] = res.get("message_id")
                 save_state(context)
-                n_links = _count_links(d.get("caption_entities"), caption)
+                n_links = _count_links(global_caption_of(d)[1], caption)
                 logger.info("✅ کاروسل نیتیو ارسال شد (%s, style=%s, لینک‌ها=%s)",
                             d["message_id"], style, n_links)
                 return True
@@ -1513,7 +1572,9 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🔗 کپشن با لینک/اسپویلر/بولد پشتیبانی می‌شه — نسخه: <code>" + BOT_VERSION + "</code>\n"
         "2️⃣ دکمه «🎬 ساخت کاروسل» رو بزن\n"
         "3️⃣ خود تلگرام کاروسل رو می‌سازه — با فلش و نقطه ورق می‌خوره\n"
-        "4️⃣ «✏️ کپشن کاروسل» برای نوشتن متن — با <b>لینک، اسپویلر، بولد</b> و بقیهٔ فرمت‌های تلگرام\n"
+        "4️⃣ «✏️ کپشن کلی» = یک متن مشترک زیر کل کاروسل\n"
+        "5️⃣ «✏️ کپشن اسلاید N» = متن مخصوص همون عکس (اختیاری)\n"
+        "   هر دو با <b>لینک، اسپویلر، بولد</b> و بقیهٔ فرمت‌های تلگرام کار می‌کنن\n"
         "5️⃣ «📤 انتشار» برای فرستادن به کانال یا گروه (بدون نام تو)\n\n"
         "دستورها:\n"
         "/start — شروع\n"
@@ -1577,8 +1638,7 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         d["photos"].append(file_id)
         d["captions"].append(cap)
-        if cap_ents:
-            d["caption_entities"] = cap_ents
+        d.setdefault("slide_entities", []).append(cap_ents if cap else [])
         d["idx"] = len(d["photos"]) - 1
         save_state(context)
         await refresh_carousel(context, cid)
@@ -1598,16 +1658,13 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     s["photos"].append(file_id)
     s["captions"].append(cap)
+    s.setdefault("slide_entities", []).append(cap_ents if cap else [])
     n = len(s["photos"])
-    if cap:
-        # کپشنی که همراه عکس آمده، کپشن کل کاروسل می‌شود
-        s["captions"] = [cap] * n
-        s["caption_entities"] = cap_ents
     await update_status(
         context,
         update.effective_chat.id,
         f"📸 <b>{n}</b> عکس ذخیره شد."
-        + ("  |  📝 کپشن ثبت شد" if cap else "")
+        + ("  |  📝 کپشن این اسلاید ثبت شد" if cap else "")
         + "\n\nعکس بعدی رو بفرست، یا روی «🎬 ساخت کاروسل» بزن:",
         collect_kb(s),
     )
@@ -1757,8 +1814,8 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # --- کپشن همه اسلایدها (قبل از ساخت — cid ندارد) ---
     if action == "cap_all":
-        s["captions"] = [text[:MAX_CAPTION]] * len(s["photos"])
-        s["caption_entities"] = ents if text.strip() else []
+        s["global_caption"] = text[:MAX_CAPTION]
+        s["global_entities"] = ents if text.strip() else []
         s["state"] = "collecting"
         await update_status(
             context, update.effective_chat.id,
@@ -1811,9 +1868,30 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     # --- کپشن یک اسلاید ---
+    if action == "pcap":
+        idx = pending.get("idx", d.get("idx", 0))
+        caps = d.setdefault("captions", [])
+        while len(caps) < len(d["photos"]):
+            caps.append("")
+        ents_list = d.setdefault("slide_entities", [])
+        while len(ents_list) < len(d["photos"]):
+            ents_list.append([])
+        val = "" if text.strip() in (".", "۰") else text[:MAX_CAPTION]
+        caps[idx] = val
+        ents_list[idx] = ents if val else []
+        save_state(context)
+        ok = await refresh_carousel(context, cid)
+        await update.message.reply_text(
+            (f"✅ کپشن اسلاید {idx + 1} ذخیره شد." if val else f"🧹 کپشن اسلاید {idx + 1} پاک شد.")
+            + ("" if ok else "\n(برای دیدنش پیام را دوباره باز کن.)")
+        )
+        return
+
+    # --- کپشن کلی ---
     if action == "cap":
-        # یک کپشن واحد برای کل کاروسل
-        d["captions"] = [text[:MAX_CAPTION]] * len(d["photos"])
+        # کپشن کلی: یک متن مشترک زیر کاروسل
+        d["global_caption"] = text[:MAX_CAPTION]
+        d["global_entities"] = ents if text.strip() else []
         d["caption_entities"] = ents if text.strip() else []
         save_state(context)
         ok = await refresh_carousel(context, cid)
@@ -1860,14 +1938,23 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             while len(s["captions"]) < len(s["photos"]):
                 s["captions"].append("")
-            ok = await send_carousel(context, query.message.chat_id, s["photos"], s["captions"],
-                                     entities=s.get("caption_entities"),
-                                     creator_id=update.effective_user.id)
+                s.setdefault("slide_entities", []).append([])
+            se = s.get("slide_entities") or []
+            ok = await send_carousel(
+                context, query.message.chat_id, s["photos"], s["captions"],
+                entities=s.get("global_entities") or s.get("caption_entities"),
+                creator_id=update.effective_user.id,
+                global_caption=s.get("global_caption", ""),
+                slides=[(s["captions"][i] if i < len(s["captions"]) else "",
+                         se[i] if i < len(se) else []) for i in range(len(s["photos"]))])
             if ok:
                 # مجموعه قبلی پاک می‌شود تا کاروسل بعدی از صفر شروع شود
                 s["photos"] = []
                 s["captions"] = []
                 s["caption_entities"] = []
+                s["global_caption"] = ""
+                s["global_entities"] = []
+                s["slide_entities"] = []
                 s["state"] = "idle"
                 s["pending"] = None
                 s["status_message_id"] = None
@@ -2003,6 +2090,26 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    # کپشن مخصوص یک اسلاید
+    if act == "pcap":
+        if not is_allowed(update.effective_user.id):
+            await ack(query, "⛔ اجازه نداری.", True)
+            return
+        idx = d.get("idx", 0)
+        s["pending"] = {"action": "pcap", "cid": cid, "idx": idx}
+        s["state"] = "awaiting_text"
+        cur, _ = slide_caption_of(d, idx)
+        await ack(query)
+        await query.message.reply_text(
+            f"✏️ کپشن <b>اسلاید {idx + 1} از {len(d['photos'])}</b> رو بفرست — "
+            "فقط روی همین عکس دیده می‌شه:\n\n"
+            "🔗 <b>لینک</b>  •  <code>||اسپویلر||</code>  •  <code>**بولد**</code>\n\n"
+            f"متن فعلی: {cur or '(خالی)'}\n\n"
+            "برای خالی کردن، یک نقطه (.) بفرست.",
+            parse_mode="HTML",
+        )
+        return
+
     # افزودن عکس
     if act == "add":
         if not is_allowed(update.effective_user.id):
@@ -2029,6 +2136,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         d["photos"].pop(i)
         if i < len(d["captions"]):
             d["captions"].pop(i)
+        if i < len(d.get("slide_entities") or []):
+            d["slide_entities"].pop(i)
         d["idx"] = min(i, len(d["photos"]) - 1)
         save_state(context)
         if d.get("mode") == "rich" and len(d["photos"]) < 2:
