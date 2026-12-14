@@ -1,12 +1,16 @@
-# اجرای ربات روی GitHub Actions با ذخیره‌سازی دائمی کاروسل‌ها
+# اجرای ربات روی GitHub Actions — نسخهٔ «همیشه روشن»
 # ---------------------------------------------------------------
-# کاروسل‌ها در فایل state.json نگه داشته می‌شوند و ربات هر ۹۰ ثانیه آن را
-# در همین ریپو کامیت می‌کند؛ بنابراین بعد از هر ری‌استارت هم دکمه‌های
-# کاروسل‌های قبلی کار می‌کنند.
-#
-# محدودیت: هر اجرا حداکثر ۶ ساعت است. برای همین هر ۵ ساعت اجرای تازه
-# جایگزین اجرای قبلی می‌شود (concurrency) و ربات تقریباً همیشه آنلاین است.
-# برای آپ‌تایم ۱۰۰٪ از روش VPS + deploy.yml استفاده کنید.
+# چطور همیشه روشن می‌ماند (بدون اینکه هر بار Run workflow بزنی):
+#   ۱) هر اجرا حداکثر ۵.۵ ساعت کار می‌کند و بعد خودش تمام می‌شود.
+#   ۲) هر ۱۵ دقیقه یک اجرای زمان‌بندی‌شده (cron) ساخته می‌شود. چون
+#      cancel-in-progress خاموش است، اجرای تازه اجرای در حال کار را نمی‌کشد؛
+#      فقط در صف می‌ماند و به‌محض تمام شدن اجرای قبلی، فوراً شروع می‌شود.
+#      → زنجیرهٔ بی‌وقفه، بدون کلیک دستی.
+#   ۳) در پایان هر اجرا، خودِ ورک‌فلو اجرای بعدی را هم صدا می‌زند (workflow_dispatch).
+#      این کار به یک Secret اختیاری به اسم GH_PAT نیاز دارد و باعث می‌شود حتی
+#      اگر گیت‌هاب cron را دیر یا جا انداخت، ربات خاموش نماند.
+#   ۴) کاروسل‌ها در state.json نگه داشته می‌شوند و ربات هر ۹۰ ثانیه و همچنین
+#      لحظهٔ خاموش شدن، آن را در ریپو کامیت می‌کند.
 name: Run Carousel Bot
 
 on:
@@ -16,36 +20,92 @@ on:
       - "state.json"
   workflow_dispatch:
   schedule:
-    - cron: "0 */5 * * *"   # هر ۵ ساعت اجرای تازه
+    - cron: "*/15 * * * *"   # هر ۱۵ دقیقه یک اجرای تازه در صف می‌گذارد
 
 permissions:
-  contents: write           # برای کامیت کردن state.json
+  contents: write   # برای کامیت کردن state.json
+  actions: read     # برای بررسی اینکه ربات همین الان در حال اجراست یا نه
 
 concurrency:
   group: carousel-bot
-  cancel-in-progress: true  # اجرای تازه، اجرای قبلی را قطع می‌کند
+  cancel-in-progress: false   # ⚠️ رباتِ در حال کار را نکش؛ اجرای تازه در صف بماند
 
 jobs:
   bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 350     # زیر سقف ۶ ساعته گیت‌هاب
+    timeout-minutes: 355     # زیر سقف ۶ ساعته گیت‌هاب
     steps:
       - uses: actions/checkout@v4
 
+      - name: Is another run already alive?
+        id: guard
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["REPO"]
+          run_id = os.environ["RUN_ID"]
+          url = ("https://api.github.com/repos/" + repo +
+                 "/actions/workflows/main.yml/runs?status=in_progress&per_page=50")
+          req = urllib.request.Request(url, headers={
+              "Authorization": "Bearer " + token,
+              "Accept": "application/vnd.github+json",
+          })
+          try:
+              data = json.load(urllib.request.urlopen(req, timeout=20))
+              others = [r for r in data.get("workflow_runs", []) if str(r.get("id")) != run_id]
+          except Exception as e:
+              print("guard check skipped:", e)
+              others = []
+
+          alive = "true" if others else "false"
+          print("other runs in progress:", len(others), "-> alive:", alive)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("alive=" + alive + "\n")
+          PY
+
       - name: Set up Python
+        if: steps.guard.outputs.alive == 'false'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
+        if: steps.guard.outputs.alive == 'false'
         run: pip install -r requirements.txt
 
-      - name: Run bot
+      - name: Run bot (5.5 hours)
+        if: steps.guard.outputs.alive == 'false'
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           FORWARD_CHAT_ID: ${{ secrets.FORWARD_CHAT_ID }}
           ALLOWED_USER_ID: ${{ secrets.ALLOWED_USER_ID }}
           OWNER_ID: ${{ secrets.OWNER_ID }}
+          MAX_PHOTOS: ${{ secrets.MAX_PHOTOS }}
           STATE_PERSIST: git
           STATE_FILE: state.json
-        run: python bot.py
+        run: |
+          timeout --signal=TERM 19800 python bot.py
+          echo "🔁 اجرا تمام شد — زنجیرهٔ بعدی شروع می‌شود"
+
+      - name: Chain the next run
+        if: always() && steps.guard.outputs.alive == 'false'
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          if [ -z "$GH_PAT" ]; then
+            echo "ℹ️ Secret با نام GH_PAT تنظیم نشده — زنجیره با cron هر ۱۵ دقیقه ادامه پیدا می‌کند."
+            exit 0
+          fi
+          code=$(curl -s -o /tmp/out.json -w "%{http_code}" -X POST \
+            -H "Authorization: Bearer $GH_PAT" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/main.yml/dispatches" \
+            -d '{"ref":"main"}')
+          echo "dispatch HTTP $code"
+          cat /tmp/out.json || true
