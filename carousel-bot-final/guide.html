@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>راهنمای ساده — ربات کاروسل</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:Tahoma,Arial,sans-serif;background:#eef3f8;color:#16202b;line-height:2;padding:18px 12px 60px}
+  .wrap{max-width:720px;margin:0 auto}
+
+  .top{background:linear-gradient(140deg,#2196d4,#0b76b8);color:#fff;border-radius:20px;padding:32px 22px;text-align:center;margin-bottom:24px}
+  .top .e{font-size:56px;display:block;line-height:1}
+  .top h1{font-size:25px;margin:10px 0 6px}
+  .top p{font-size:14.5px;opacity:.95}
+
+  .n{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:50%;
+     background:#0b76b8;color:#fff;font-size:21px;font-weight:bold;flex:0 0 auto}
+
+  .step{background:#fff;border-radius:16px;padding:22px 20px;margin-bottom:18px;box-shadow:0 2px 12px rgba(16,40,70,.07)}
+  .head{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+  .head h2{font-size:19px}
+  .step p{font-size:15px;margin-bottom:10px}
+  .step ol,.step ul{padding-right:20px;font-size:15px;margin-bottom:8px}
+  .step li{margin-bottom:8px}
+  .step b{color:#0b5f95}
+
+  .do{background:#f2f8fd;border-right:4px solid #2196d4;border-radius:8px;padding:10px 14px;font-size:14.5px;margin:10px 0}
+  .good{background:#f0fbf3;border-right:4px solid #27a457;border-radius:8px;padding:10px 14px;font-size:14px;margin:10px 0}
+  .bad{background:#fef4f4;border-right:4px solid #e05252;border-radius:8px;padding:10px 14px;font-size:14px;margin:10px 0}
+  .good b{color:#1c7a41} .bad b{color:#a52a2a}
+
+  code{direction:ltr;display:inline-block;background:#e9eff5;border-radius:5px;padding:1px 7px;font-family:Consolas,monospace;font-size:13.5px;color:#0b4f7a}
+  .path{direction:ltr;display:block;background:#20303f;color:#d7e4ee;border-radius:9px;padding:11px 14px;font-family:Consolas,monospace;font-size:13.5px;margin:9px 0;text-align:left;overflow-x:auto}
+
+  /* نمای کاروسل */
+  .mock{background:#17212b;border-radius:14px;padding:14px;margin:14px 0}
+  .slide{position:relative;background:linear-gradient(160deg,#e9f1f5,#d3e5ee);border-radius:10px;height:170px;
+         display:flex;align-items:center;justify-content:center;color:#5b7a8c;font-weight:bold;font-size:15px}
+  .arw{position:absolute;top:50%;transform:translateY(-50%);width:32px;height:32px;border-radius:50%;
+       background:rgba(0,0,0,.45);color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px}
+  .arw.l{left:8px} .arw.r{right:8px}
+  .dots{position:absolute;bottom:9px;left:0;right:0;display:flex;justify-content:center;gap:7px}
+  .dot{width:7px;height:7px;border-radius:50%;background:rgba(0,0,0,.2)}
+  .dot.on{background:rgba(0,0,0,.8)}
+  .krow{display:flex;gap:4px;margin-top:6px}
+  .kbtn{flex:1;background:#232e3c;color:#e6edf3;border-radius:6px;padding:7px 2px;text-align:center;font-size:12px}
+
+  .done{background:#0b76b8;color:#fff;border-radius:12px;padding:16px 20px;text-align:center;font-size:16px;font-weight:bold}
+  .faq{background:#fff;border-radius:14px;padding:6px 18px 16px;margin-bottom:16px;box-shadow:0 2px 12px rgba(16,40,70,.07)}
+  .faq h2{font-size:18px;padding:14px 0 8px}
+  details{border-bottom:1px solid #eef2f6;padding:4px 0}
+  details:last-child{border:none}
+  summary{cursor:pointer;font-weight:bold;font-size:14.5px;padding:11px 2px}
+  details p{font-size:14px;color:#42535f;padding:2px 2px 10px}
+  .foot{text-align:center;color:#9aabb8;font-size:13px;margin-top:26px}
+  @media(max-width:520px){.top h1{font-size:20px}.step{padding:18px 15px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="top">
+    <span class="e">🎠</span>
+    <h1>راهنمای ساده ربات کاروسل</h1>
+    <p>۸ قدم — هر قدم رو انجام بده، آخرش ربات کار می‌کنه</p>
+  </div>
+
+  <!-- ۰ -->
+  <div class="step">
+    <div class="head"><span class="n">۰</span><h2>چی داری و چی لازم داری</h2></div>
+    <p>فقط یک فایل لازم داری: <b>carousel-bot-final.zip</b></p>
+    <p>و یک چیز دیگه: باید از قبل یک ربات در تلگرام ساخته باشی و <b>توکنش</b> رو داشته باشی (قدم ۴ توضیح می‌ده).</p>
+    <div class="good"><b>ربات چی می‌سازه؟</b> یک <b>کاروسل نیتیو تلگرام</b> — فلش‌ها و نقطه‌ها رو خودِ تلگرام می‌سازه:</div>
+    <div class="mock">
+      <div class="slide">عکس اسلاید ۲
+        <div class="arw l">◀</div><div class="arw r">▶</div>
+        <div class="dots"><span class="dot"></span><span class="dot on"></span><span class="dot"></span><span class="dot"></span></div>
+      </div>
+      <div class="krow"><div class="kbtn">⚙️</div></div>
+    </div>
+  </div>
+
+  <!-- کاروسل نیتیو -->
+  <div class="card">
+    <div class="head"><span class="n">🎠</span><h2>این قابلیت از کجا می‌آد؟</h2></div>
+    <p>تلگرام از تابستان ۲۰۲۶ قابلیت <b>Rich Messages</b> رو اضافه کرده که یک بلوک به اسم <b>slideshow</b> داره — یعنی اسلایدشوی نیتیو داخل پیام.</p>
+    <ul>
+      <li>فلش‌های ◀ ▶ و نقطه‌های پایین رو <b>خود تلگرام</b> می‌کشه — نه ربات</li>
+      <li>با انگشت (گوشی) یا موس (کامپیوتر) ورق می‌خوره</li>
+      <li>توی کانال هم همین‌طوری نشون داده می‌شه</li>
+      <li>ربات با متد <code>sendRichMessage</code> اون رو می‌فرسته</li>
+    </ul>
+    <div class="good"><b>نکته:</b> اگه گوشی یا تلگرام یکی از اعضا قدیمی باشه و این قابلیت رو نشون نده، ربات خودکار به حالت دکمه‌ای (◀ ⚙️ ▶) برمی‌گرده تا همیشه کار کنه.</div>
+  </div>
+
+  <!-- ۱ -->
+  <div class="step">
+    <div class="head"><span class="n">۱</span><h2>فایل zip رو باز کن</h2></div>
+    <ol>
+      <li>فایل <b>carousel-bot-final.zip</b> رو دانلود کن</li>
+      <li>راست‌کلیک → <b>Extract All</b> → <b>Extract</b></li>
+      <li>حالا یک پوشه داری که ۱۰ فایل توش هست</li>
+    </ol>
+    <div class="good"><b>درست شد اگه:</b> داخل پوشه فایل‌هایی مثل <code>bot.py</code>، <code>START-HERE.txt</code> و یک پوشه به اسم <code>.github</code> می‌بینی.</div>
+    <div class="bad"><b>پوشه .github رو نمی‌بینی؟</b> توی فولدر ویندوز برو: <b>View ← Hidden items</b> رو تیک بزن.</div>
+  </div>
+
+  <!-- ۲ -->
+  <div class="step">
+    <div class="head"><span class="n">۲</span><h2>همه فایل‌ها رو روی گیت‌هاب آپلود کن</h2></div>
+    <ol>
+      <li>برو به ریپوت:<span class="path">github.com/biologyism/biology_union_carousel</span></li>
+      <li>دکمه <b>Add file</b> (بالای صفحه) → <b>Upload files</b></li>
+      <li>داخل پوشه‌ای که Extract کردی برو و <b>Ctrl + A</b> بزن (همه انتخاب بشن)</li>
+      <li>همه رو با موس بکش و بنداز توی صفحه گیت‌هاب</li>
+      <li>صبر کن آپلود تموم بشه، بعد پایین صفحه <b>Commit changes</b> رو بزن</li>
+    </ol>
+    <div class="good"><b>درست شد اگه:</b> بعد از Commit، فایل‌های <code>bot.py</code> و <code>START-HERE.txt</code> رو توی لیست فایل‌های ریپو می‌بینی.</div>
+    <div class="do">💡 فایل‌های هم‌نام خودشون جایگزین می‌شن — لازم نیست اول پاکشون کنی.</div>
+  </div>
+
+  <!-- همیشه روشن -->
+  <div class="step" style="border-right:6px solid #e05252">
+    <div class="head"><span class="n" style="background:#e05252">!</span><h2>قدم حیاتی: ربات همیشه روشن بمونه 🔋</h2></div>
+    <p>اگه ربات فقط چند ساعت در روز جواب می‌ده، دلیلش اینه:</p>
+    <table style="width:100%;border-collapse:collapse;font-size:14px;margin:10px 0">
+      <tr style="background:#fef4f4"><td style="padding:8px;border:1px solid #f0d4d4">ربات ۲۴ ساعته لازم داره</td><td style="padding:8px;border:1px solid #f0d4d4;direction:ltr;text-align:left"><b>43,800</b> دقیقه/ماه</td></tr>
+      <tr style="background:#f0fbf3"><td style="padding:8px;border:1px solid #d4f0dc">گیت‌هاب رایگان می‌ده (ریپوی <b>خصوصی</b>)</td><td style="padding:8px;border:1px solid #d4f0dc;direction:ltr;text-align:left"><b>2,000</b> دقیقه/ماه</td></tr>
+    </table>
+    <p>یعنی حدود <b>۳۳ ساعت</b> — بعدش ربات خاموش می‌مونه تا اول ماه بعد. 😕</p>
+
+    <p style="margin-top:16px"><b>راه‌حل رایگان: ریپو رو Public کن (۲ دقیقه)</b></p>
+    <p>برای ریپوهای <b>Public</b>، دقیقه‌های گیت‌هاب <b>نامحدود و رایگان</b>ه.</p>
+    <ol>
+      <li>برو به ریپو → <b>Settings</b></li>
+      <li>برو <b>کاملاً پایین</b> صفحه تا کادر قرمز <b>Danger Zone</b></li>
+      <li><b>Change repository visibility</b> → <b>Change visibility</b> → <b>Make public</b></li>
+      <li>اسم ریپو رو تایپ کن: <code>biologyism/biology_union_carousel</code></li>
+      <li><b>I understand, I am making this repository public</b> رو بزن</li>
+      <li>برو تب <b>Actions</b> → <b>Run Carousel Bot</b> → <b>Run workflow</b></li>
+    </ol>
+    <div class="good"><b>امنه؟</b> بله — توکن <code>BOT_TOKEN</code> توی <b>Secrets</b> می‌مونه و هیچ‌کس نمی‌بینتش. فایل <code>.env</code> هم آپلود نشده. فقط کد <code>bot.py</code> و <code>state.json</code> دیده می‌شن.</div>
+    <div class="do">🔁 قابل برگشته — هر وقت خواستی می‌تونی دوباره خصوصی کنی.</div>
+
+    <p style="margin-top:16px"><b>راه دوم (اگه Public نمی‌خوای): سرور شخصی</b></p>
+    <p>یه VPS ارزون (ماهی ۳ تا ۵ دلار) → ربات ۱۰۰٪ ۲۴/۷ و کاروسل‌ها روی خود سرور ذخیره می‌شن. فایل‌های <code>Dockerfile</code> و <code>docker-compose.yml</code> آماده‌ست.</p>
+  </div>
+
+  <!-- ۳ -->
+  <div class="step">
+    <div class="head"><span class="n">۳</span><h2>به گیت‌هاب اجازه بده ذخیره کنه</h2></div>
+    <p>بدون این قدم، ربات کار می‌کنه ولی کاروسل‌های قبلی بعد از چند ساعت از کار می‌افتن.</p>
+    <ol>
+      <li>بالای ریپو: <b>Settings</b></li>
+      <li>منوی سمت چپ: <b>Actions</b> → <b>General</b></li>
+      <li>برو <b>پایین</b> صفحه تا بخش <b>Workflow permissions</b></li>
+      <li>گزینه <b>Read and write permissions</b> رو انتخاب کن</li>
+      <li>دکمه <b>Save</b></li>
+    </ol>
+    <div class="good"><b>درست شد اگه:</b> دایره‌ی کنار «Read and write permissions» پر شده و Save رو زدی.</div>
+  </div>
+
+  <!-- ۴ -->
+  <div class="step">
+    <div class="head"><span class="n">۴</span><h2>توکن ربات رو بذار</h2></div>
+    <p><b>اگه قبلاً این کار رو کردی، این قدم رو رد کن.</b></p>
+    <p>اول توکن رو بگیر:</p>
+    <ol>
+      <li>تلگرام → <b>@BotFather</b> → <code>/newbot</code></li>
+      <li>اسم و یوزرنیم (آخره یوزرنیم باید <code>bot</code> باشه)</li>
+      <li>یک متن مثل <code>123456:AAE...</code> می‌ده = <b>توکن</b></li>
+    </ol>
+    <p>حالا بذارش توی گیت‌هاب:</p>
+    <ol>
+      <li><b>Settings</b> → <b>Secrets and variables</b> → <b>Actions</b></li>
+      <li><b>New repository secret</b></li>
+      <li>Name: <code>BOT_TOKEN</code></li>
+      <li>Secret: توکنی که کپی کردی</li>
+      <li><b>Add secret</b></li>
+    </ol>
+    <div class="bad"><b>توکن رو به هیچ‌کس نده.</b> مثل رمز عبور رباته.</div>
+  </div>
+
+  <!-- ۵ -->
+  <div class="step">
+    <div class="head"><span class="n">۵</span><h2>ربات رو روشن کن</h2></div>
+    <ol>
+      <li>بالای ریپو: تب <b>Actions</b></li>
+      <li>اگه پیامی اومد، <b>I understand my workflows, go ahead</b> رو بزن</li>
+      <li>از سمت چپ <b>Run Carousel Bot</b> رو انتخاب کن</li>
+      <li>دکمه <b>Run workflow</b> (سمت راست) → دوباره <b>Run workflow</b> سبز</li>
+      <li>۱ تا ۲ دقیقه صبر کن</li>
+    </ol>
+    <div class="good"><b>درست شد اگه:</b> کنار اجرا یک تیک <b>سبز ✅</b> می‌بینی. اگه زرد (در حال اجرا) بود یعنی هنوز داره بالا میاد.</div>
+    <div class="bad"><b>قرمز ❌ شد؟</b> یعنی توکن اشتباهه — برگرد به قدم ۴.</div>
+
+    <p style="margin-top:16px"><b>⚠️ خیلی مهم — فقط یک اجرا باید فعال باشه:</b></p>
+    <p>اگه توی لیست Actions چند تا <b>زرد (In progress)</b> دیدی، یعنی چند نسخه از ربات همزمان روشن شدن و با هم دعوا می‌کنن. باید همه رو به‌جز <b>آخری</b> لغو کنی:</p>
+    <ol>
+      <li>روی هر اجرای قدیمی کلیک کن</li>
+      <li>بالا سمت راست: <b>Cancel workflow</b></li>
+      <li>این کار رو برای همه‌ی اجراهای قدیمی تکرار کن</li>
+      <li>فقط جدیدترین اجرا بمونه</li>
+    </ol>
+    <div class="bad"><b>چرا؟</b> هر اجرای اضافه هم سهمیه‌ی گیت‌هابت رو مصرف می‌کنه، هم باعث می‌شه ربات قطع و وصل بشه.</div>
+  </div>
+
+  <!-- ۶ -->
+  <div class="step">
+    <div class="head"><span class="n">۶</span><h2>تست کن</h2></div>
+    <ol>
+      <li>توی تلگرام برو به رباتت (یوزرنیمش رو سرچ کن)</li>
+      <li>بفرست: <code>/start</code></li>
+      <li>چند عکس بفرست — <b>یکی‌یکی</b> (تا <b>۲۰ عکس</b>)
+        <br><small style="color:#5b7284">فقط <b>یک</b> پیام وضعیت می‌بینی که شمارنده‌اش بالا می‌ره؛ برای هر عکس پیام جدید نمی‌آد.</small></li>
+      <li>دکمه <b>«🎬 ساخت کاروسل»</b> رو بزن</li>
+      <li>با انگشت یا فلش‌های روی عکس ورق بزن 🎉</li>
+    </ol>
+    <div class="do">📝 <b>کپشن:</b> فقط <b>یک</b> کپشن برای کل کاروسل نوشته می‌شه (دکمه «✏️ کپشن کاروسل»). کپشن جدا برای هر اسلاید وجود نداره.</div>
+    <div class="do">💡 تا <b>۲۰ عکس</b> در یک کاروسل جا می‌شه. بیشتر از ۲۰ تای پیام «حداکثر ۲۰ عکس» می‌بینی.</div>
+    <div class="do">💡 عکس‌ها رو آلبومی نفرست. توی آلبوم تلگرام فقط عکس اول به ربات می‌رسه.</div>
+    <div class="good"><b>درست شد اگه:</b> یک کاروسل دیدی که با فلش‌های ◀ ▶ روی لبه‌ها و نقطه‌های پایین ورق می‌خوره — دقیقاً همون نمونه‌ای که می‌خواستی.</div>
+  </div>
+
+  <!-- ۷ -->
+  <div class="step">
+    <div class="head"><span class="n">۷</span><h2>گروه: همه اعضا بتونن استفاده کنن 👥</h2></div>
+    <p>دو کار + یک تست. به همین سادگی:</p>
+
+    <p><b>کار اول — حریم خصوصی ربات رو خاموش کن (۱ دقیقه):</b></p>
+    <ol>
+      <li>تلگرام → <b>@BotFather</b> → بفرست <code>/mybots</code></li>
+      <li>روی <b>ربات خودت</b> بزن</li>
+      <li><b>Bot Settings</b> → <b>Group Privacy</b></li>
+      <li>دکمه <b>Turn off</b> رو بزن</li>
+      <li>باید بنویسه <code>Privacy mode is disabled</code> ✅</li>
+    </ol>
+    <div class="bad"><b>چرا؟</b> به‌صورت پیش‌فرض ربات پیام‌های اعضای گروه رو نمی‌بینه. با خاموش کردن این گزینه، عکس‌های همه بهش می‌رسه.</div>
+
+    <p><b>کار دوم — ربات رو به گروه اضافه و ادمین کن:</b></p>
+    <ol>
+      <li>برو توی گروه → <b>اسم گروه</b> (بالای صفحه) → <b>اعضا</b></li>
+      <li><b>افزودن عضو</b> → یوزرنیم ربات رو سرچ کن → اضافه کن</li>
+      <li>روی اسم ربات بزن → <b>ادمین کردن</b> → <b>Save</b></li>
+    </ol>
+
+    <p><b>تست:</b></p>
+    <ol>
+      <li>توی گروه بنویس: <code>/start</code></li>
+      <li>ربات باید جواب بده ✅</li>
+    </ol>
+
+    <p style="margin-top:14px"><b>حالا هر عضو چطور استفاده کنه؟</b></p>
+    <ol>
+      <li>هر کسی که می‌خواد کاروسل بسازه، توی گروه می‌نویسه <code>/start</code></li>
+      <li>عکس‌هاش رو می‌فرسته</li>
+      <li>«🎬 ساخت کاروسل» رو می‌زنه</li>
+    </ol>
+    <div class="good">👥 <b>هر عضو کاروسل خودش رو می‌سازه</b> — سشن‌ها از هم جدا هستن و با هم قاطی نمی‌شن. کاروسل ساخته‌شده توی گروه نمایش داده می‌شه و همه می‌تونن ورقش بزنن.</div>
+    <div class="do">💡 توی گروه ربات فقط وقتی واکنش نشون می‌ده که کسی <code>/start</code> زده باشه — پس روی عکس‌های معمولی گروه کاری نمی‌کنه و شلوغی ایجاد نمی‌کنه.</div>
+  </div>
+
+  <!-- ۸ -->
+  <div class="step">
+    <div class="head"><span class="n">۸</span><h2>انتشار در کانال</h2></div>
+
+    <p><b>یک بار</b> ربات رو ادمین کانال کن — بعدش دیگه هیچ کاری لازم نیست:</p>
+    <ol>
+      <li>کانال رو باز کن → اسم کانال (بالای صفحه) → <b>Manage Channel</b></li>
+      <li><b>Administrators</b> → <b>Add Administrator</b></li>
+      <li>یوزرنیم ربات رو سرچ و انتخابش کن</li>
+      <li>فقط گزینه <b>Post Messages</b> کافیه → <b>Save</b></li>
+    </ol>
+
+    <p style="margin-top:14px"><b>بعد از اون:</b></p>
+    <ol>
+      <li>روی کاروسل، دکمه <b>⚙️</b> → <b>📤 انتشار</b></li>
+      <li>بار اول مقصد رو بنویس: <code>@mychannel</code></li>
+      <li>از دفعه‌ی بعد، اسم کانالت <b>به‌صورت دکمه</b> می‌آد — فقط یک کلیک 📤</li>
+    </ol>
+    <div class="good">💾 مقصد ذخیره می‌شه؛ هر کاروسل جدیدی که بسازی، با یک کلیک به همون کانال می‌ره.</div>
+    <div class="bad"><b>چرا ادمین لازمه؟</b> این قانون تلگرامه — هیچ رباتی نمی‌تونه توی کانالی که ادمین نیست پیام بذاره. راه دور زدنش وجود نداره، ولی فقط یک باره.</div>
+  </div>
+
+  <!-- کپشن هوشمند -->
+  <div class="step" style="border-right:6px solid #0ea5e9">
+    <div class="head"><span class="n" style="background:#0ea5e9">🔗</span><h2>کپشن هوشمند</h2></div>
+    <p>کپشن کاروسل، متن ساده نیست — <b>همهٔ فرمت‌های تلگرام</b> کار می‌کنه:</p>
+    <table style="width:100%;border-collapse:collapse;font-size:15px">
+      <tr><td style="padding:6px 8px;border-bottom:1px solid #e3edf5"><code>**بولد**</code></td><td style="padding:6px 8px;border-bottom:1px solid #e3edf5">درشت</td></tr>
+      <tr><td style="padding:6px 8px;border-bottom:1px solid #e3edf5"><code>*ایتالیک*</code></td><td style="padding:6px 8px;border-bottom:1px solid #e3edf5">کج</td></tr>
+      <tr><td style="padding:6px 8px;border-bottom:1px solid #e3edf5"><code>~~خط‌خورده~~</code></td><td style="padding:6px 8px;border-bottom:1px solid #e3edf5">روی متن خط می‌خوره</td></tr>
+      <tr><td style="padding:6px 8px;border-bottom:1px solid #e3edf5"><code>||اسپویلر||</code></td><td style="padding:6px 8px;border-bottom:1px solid #e3edf5">تا کلیک نکنی معلوم نیست</td></tr>
+      <tr><td style="padding:6px 8px;border-bottom:1px solid #e3edf5"><code>`کد`</code></td><td style="padding:6px 8px;border-bottom:1px solid #e3edf5">فونت مونو</td></tr>
+      <tr><td style="padding:6px 8px;border-bottom:1px solid #e3edf5"><code>[متن](https://...)</code></td><td style="padding:6px 8px;border-bottom:1px solid #e3edf5"><b>لینک کلیک‌پذیر</b></td></tr>
+      <tr><td style="padding:6px 8px;border-bottom:1px solid #e3edf5">لینک خالی <code>https://t.me/...</code></td><td style="padding:6px 8px;border-bottom:1px solid #e3edf5">خودکار کلیک‌پذیر می‌شه</td></tr>
+      <tr><td style="padding:6px 8px;border-bottom:1px solid #e3edf5"><code>&gt; نقل‌قول</code></td><td style="padding:6px 8px;border-bottom:1px solid #e3edf5">کادر نقل‌قول</td></tr>
+      <tr><td style="padding:6px 8px;border-bottom:1px solid #e3edf5"><code>- آیتم</code></td><td style="padding:6px 8px;border-bottom:1px solid #e3edf5">لیست نقطه‌ای</td></tr>
+      <tr><td style="padding:6px 8px;border-bottom:1px solid #e3edf5"><code># تیتر</code></td><td style="padding:6px 8px;border-bottom:1px solid #e3edf5">عنوان درشت</td></tr>
+    </table>
+    <div class="good">✅ اگه متن رو توی خود تلگرام هم <b>فرمت کنی</b> و بفرستی (بولد/لینک/اسپویلر با دکمه‌های اپ)، ربات همون فرمت رو نگه می‌داره.</div>
+    <div class="do">💡 آیدی و یوزرنیم هم کار می‌کنه: <code>@username</code> و <code>#هشتگ</code></div>
+  </div>
+
+  <!-- همیشه روشن -->
+  <div class="step" style="border-right:6px solid #16a34a">
+    <div class="head"><span class="n" style="background:#16a34a">♾️</span><h2>ربات همیشه روشن می‌مونه</h2></div>
+    <p>دیگه لازم نیست هر بار بری Actions و <b>Run workflow</b> بزنی:</p>
+    <ol>
+      <li>هر اجرا <b>۵.۵ ساعت</b> کار می‌کنه و بعد خودش تموم می‌شه</li>
+      <li>هر <b>۱۵ دقیقه</b> یک اجرای تازه در صف می‌مونه</li>
+      <li>به‌محض تموم شدن اجرای قبلی، اجرای بعدی <b>خودکار</b> شروع می‌شه</li>
+    </ol>
+    <div class="good">✅ نتیجه: زنجیرهٔ بی‌وقفه — بدون کلیک دستی.</div>
+    <div class="do">💡 اگه گیت‌هاب cron را جا انداخت هم ربات خاموش نمی‌مونه: آخر هر اجرا خودش اجرای بعدی را صدا می‌زنه (به Secret اختیاری <code>GH_PAT</code> نیاز داره).</div>
+    <div class="bad">⚠️ اگه یک روز ربات خاموش بود، برو تب Actions: اگه بنر زرد «This workflow was disabled» دیدی، دکمهٔ <b>Enable workflow</b> را بزن — یک‌بار برای همیشه.</div>
+  </div>
+
+  <!-- زمان‌بندی -->
+  <div class="step" style="border-right:6px solid #8b5cf6">
+    <div class="head"><span class="n" style="background:#8b5cf6">⏰</span><h2>انتشار زمان‌بندی‌شده</h2></div>
+    <p>می‌تونی بگی کاروسل ساعت مشخصی در کانال منتشر بشه:</p>
+    <ol>
+      <li>روی کاروسل بزن <b>⚙️</b> → <b>⏰ زمان‌بندی انتشار</b></li>
+      <li>مقصد (کانالت) رو انتخاب کن</li>
+      <li>یکی رو بزن: <b>۳۰ دقیقه دیگه</b> / <b>۱ ساعت</b> / <b>۳ ساعت</b> / <b>۱ روز</b></li>
+      <li>یا <b>🕐 ساعت دلخواه</b> رو بزن و بنویس: <code>14:30</code></li>
+    </ol>
+    <div class="good">✅ ربات دقیقاً سر همون ساعت پست رو می‌ذاره و به خودت پیام تأیید می‌ده.</div>
+    <div class="do">🕐 حالت‌های ساعت دلخواه: <code>14:30</code> = امروز ساعت ۱۴:۳۰ (اگه گذشته باشه، فردا) — <code>+45</code> = ۴۵ دقیقه دیگه</div>
+    <div class="bad"><b>نکته:</b> پست توی بخش «Scheduled Messages» کانال نمی‌ره (تلگرام این اجازه رو به ربات‌ها نمی‌ده). ربات خودش نگه می‌داره و سر ساعت منتشر می‌کنه — نتیجه‌اش همونه.</div>
+  </div>
+
+  <!-- امنیت -->
+  <div class="step" style="border-right:6px solid #27a457">
+    <div class="head"><span class="n" style="background:#27a457">🔒</span><h2>امنیت: ربات خودش چیزی منتشر نمی‌کنه</h2></div>
+    <p><b>چهار دلیل که خیالت راحت باشه:</b></p>
+    <ol>
+      <li>ربات <b>هیچ کد خودکاری برای انتشار نداره</b> — فقط وقتی تو دکمه «📤 انتشار» رو بزنی و مقصد رو بدی، پست می‌کنه.</li>
+      <li>توی کد، انتشار فقط در <b>یک نقطه</b> اتفاق می‌افته. کدش توی ریپوت هست، خودت می‌تونی ببینیش.</li>
+      <li>با <b>OWNER_ID</b> قفل می‌شه: حتی اگه بقیه‌ی اعضای گروه از ربات استفاده کنن، <b>فقط تو</b> می‌تونی در کانال پست بذاری.</li>
+      <li>دسترسی رو فقط <b>Post Messages</b> بده — این‌طوری حتی در بدترین حالت نمی‌تونه پست‌های تو رو پاک کنه، ادمین اضافه کنه، یا اسم کانال رو عوض کنه.</li>
+    </ol>
+
+    <p style="margin-top:14px"><b>گذاشتن قفل OWNER_ID (پیشنهاد جدی):</b></p>
+    <ol>
+      <li>برو تلگرام → <b>@userinfobot</b> → بفرست <code>/start</code></li>
+      <li>آیدی عددی خودت رو کپی کن (مثلاً <code>123456789</code>)</li>
+      <li>توی فایل <code>.env</code> (یا Secrets گیت‌هاب) اضافه کن:
+        <div class="path" style="margin-top:6px">OWNER_ID=123456789</div></li>
+      <li>ربات رو ری‌استارت کن</li>
+    </ol>
+    <div class="good">🔒 از این به بعد دکمه‌ی «📤 انتشار» و «🗑 پاک کردن» برای بقیه پیام «فقط مدیر ربات» می‌ده.</div>
+    <div class="do">🔓 هر وقت خواستی ادمین کانال رو برداری: کانال → Administrators → ربات → Remove. ربات فقط خطا می‌ده و کاری نمی‌کنه.</div>
+  </div>
+
+  <div class="done">✅ تمومه! ربات حالا همیشه روشنه و کاروسل‌ها هم ذخیره می‌شن</div>
+
+  <div class="faq" style="margin-top:20px">
+    <h2>❓ اگه مشکلی پیش اومد</h2>
+    <details><summary>ربات جواب نمی‌ده</summary>
+      <p>برو Actions و ببین آخرین اجرا سبزه یا نه. اگه قرمز بود، توکن رو چک کن (قدم ۴). اگه سبزه، چند دقیقه صبر کن — گیت‌هاب هر ۵ ساعت ربات رو یک بار ری‌استارت می‌کنه و کمتر از ۱ دقیقه قطعیه.</p></details>
+    <details><summary>توی گروه جواب نمی‌ده</summary>
+      <p>Group Privacy رو خاموش نکردی. قدم ۷-الف رو انجام بده، بعد ربات رو از گروه حذف و دوباره اضافه کن.</p></details>
+    <details><summary>می‌گه «کاروسل منقضی شده»</summary>
+      <p>یعنی قدم ۳ (Read and write permissions) انجام نشده. انجامش بده و قدم ۵ رو دوباره اجرا کن.</p></details>
+    <details><summary>خطای قرمز: No module named PIL</summary>
+      <p>معمولاً خودش حل می‌شه. اگه موند، برو Actions → آخرین اجرا → Run workflow دوباره.</p></details>
+    <details><summary>توی ریپو کامیت‌های «chore: state» می‌بینم</summary>
+      <p>کاملاً عادیه — این‌ها ذخیره‌های خودکار خود رباتن تا کاروسل‌ها یادش بمونه. دستشون نزن.</p></details>
+    <details><summary>کاروسل با دکمه‌های ◀ ⚙️ ▶ اومد، نه با فلش‌های روی عکس</summary>
+      <p>یعنی تلگرامِ همون دستگاه از قابلیت نیتیو پشتیبانی نکرده و ربات رفته روی حالت جایگزین. تلگرام رو آپدیت کن و دوباره امتحان کن.</p></details>
+  </div>
+
+  <p class="foot">🎠 ربات کاروسل — نسخه دائمی</p>
+</div>
+</body>
+</html>
