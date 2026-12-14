@@ -93,7 +93,7 @@ except ValueError:
 
 # تلگرام در آلبوم ساده حداکثر ۱۰ عکس قبول می‌کند → برای بیشتر، تکه‌تکه می‌فرستیم
 ALBUM_CHUNK = 10
-BOT_VERSION = "v13 — پیش‌نمایش"
+BOT_VERSION = "v14 — کپشن همیشه دیده بشه"
 MAX_CAPTION = 4096      # سقف ذخیره‌سازی کپشن (پیام rich تا ۳۲٬۷۶۸ کاراکتر اجازه می‌دهد)
 CAPTION_HARD = 1024     # سقف کپشن رسانه در تلگرام (برای حالت جایگزین)
 
@@ -498,6 +498,7 @@ def menu_kb(cid: int, idx: int, n: int, mode: str = "media", user_id=None,
         ],
     ]
     rows.append([InlineKeyboardButton("👁 پیش‌نمایش قبل از انتشار", callback_data=f"c|{cid}|prev")])
+    rows.append([InlineKeyboardButton("🧩 چیدمان کپشن اسلایدها", callback_data=f"c|{cid}|lay")])
     if user_id is not None and can_publish(user_id):
         rows.append([InlineKeyboardButton("📤 انتشار فوری", callback_data=f"c|{cid}|pub")])
         rows.append([InlineKeyboardButton("⏰ زمان‌بندی انتشار", callback_data=f"c|{cid}|sched")])
@@ -1043,36 +1044,49 @@ def caption_entities_of(message) -> list:
     return out
 
 
+def layout_of(d: dict) -> str:
+    """چیدمان کپشن اسلایدها: list | native | both"""
+    return d.get("slide_layout") or "list"
+
+
 def build_rich_message(photos, caption: str, style: str = "block", entities=None,
-                       slides=None) -> dict:
+                       slides=None, layout: str = "list") -> dict:
     """ساخت پیام rich.
 
     style="rich"    → کپشن با فرمت کامل تلگرام (لینک، اسپویلر، بولد، لیست، نقل‌قول)
     style="block"   → متن ساده زیر کاروسل (رنگ عادی، خوانا در تم تاریک)
     style="caption" → متن به‌عنوان کپشن خودِ اسلایدشو (رنگ کم‌رنگ تلگرام)
     """
-    slide_blocks = []
+    def _flat(item):
+        if not item:
+            return ""
+        txt, ents = item if isinstance(item, (tuple, list)) else (item, None)
+        if not txt or not txt.strip():
+            return ""
+        return flatten_blocks(caption_to_blocks(txt, ents))
+
+    slide_blocks, list_blocks = [], []
     for i, fid in enumerate(photos):
         blk = {"type": "photo", "photo": {"type": "photo", "media": fid}}
-        if slides and i < len(slides) and slides[i]:
-            item = slides[i]
-            txt, ents = item if isinstance(item, (tuple, list)) else (item, None)
-            if txt and txt.strip():
-                flat = flatten_blocks(caption_to_blocks(txt, ents))
-                if flat:
-                    blk["caption"] = {"text": flat}
+        flat = _flat(slides[i]) if (slides and i < len(slides)) else ""
+        if flat:
+            if layout in ("native", "both"):
+                blk["caption"] = {"text": flat}
+            if layout in ("list", "both"):
+                list_blocks.append({"type": "paragraph", "text": [
+                    {"type": "bold", "text": fa(i + 1)}, "   ", flat]})
         slide_blocks.append(blk)
     show = {"type": "slideshow", "blocks": slide_blocks}
     text = bidi_fix(caption) if caption else ""
 
     if style == "rich":
-        blocks = [show] + caption_to_blocks(caption, entities)
+        blocks = [show] + caption_to_blocks(caption, entities) + list_blocks
     elif style == "para":
         flat = flatten_blocks(caption_to_blocks(caption, entities))
-        blocks = [show] + ([{"type": "paragraph", "text": flat}] if flat else [])
+        blocks = [show] + ([{"type": "paragraph", "text": flat}] if flat else []) + list_blocks
     elif style == "richcap":
         flat = flatten_blocks(caption_to_blocks(caption, entities))
-        blocks = [show]
+        blocks = [show] + list_blocks
         if flat:
             show["caption"] = {"text": flat}
     elif style == "caption":
@@ -1087,6 +1101,7 @@ def build_rich_message(photos, caption: str, style: str = "block", entities=None
             else:
                 flat = plain_caption(caption)
             blocks.append({"type": "paragraph", "text": flat})
+            blocks.extend(list_blocks)
 
     rich = {"blocks": blocks}
     if RTL_RE.search(caption or ""):
@@ -1125,7 +1140,8 @@ async def preview_carousel(context, cid: int, chat_id) -> bool:
             try:
                 await tg_api("sendRichMessage", {
                     "chat_id": chat_id,
-                    "rich_message": build_rich_message(photos, caption, style, ents, slides),
+                    "rich_message": build_rich_message(photos, caption, style, ents,
+                                                       slides, layout_of(d)),
                 })
                 return True
             except Exception as e:
@@ -1207,14 +1223,15 @@ def get_scheduled(app) -> list:
 
 
 async def send_rich_photos(bot, chat_id, photos, caption: str, entities=None,
-                           slides=None) -> bool:
+                           slides=None, layout: str = "list") -> bool:
     """ارسال کاروسل نیتیو بدون نیاز به context (برای زمان‌بند)."""
     if len(photos) >= 2:
         for style in (["rich", "para", "richcap", "block"] if caption else ["block"]):
             try:
                 await tg_api("sendRichMessage", {
                     "chat_id": chat_id,
-                    "rich_message": build_rich_message(photos, caption, style, entities, slides),
+                    "rich_message": build_rich_message(photos, caption, style, entities,
+                                                       slides, layout),
                 })
                 return True
             except Exception as e:
@@ -1247,7 +1264,8 @@ async def scheduler_loop(app):
                         continue
                     ok = await send_rich_photos(
                         app.bot, job["chat_id"], job["photos"],
-                        job.get("caption", ""), job.get("entities"), job.get("slides"))
+                        job.get("caption", ""), job.get("entities"),
+                        job.get("slides"), job.get("layout", "list"))
                     jobs.remove(job)
                     save_state(app)
                     try:
@@ -1277,6 +1295,7 @@ def add_scheduled(context, cid: int, dest, when: float, user_id: int):
         "caption": carousel_caption(d),
         "entities": global_caption_of(d)[1],
         "slides": slides_of(d),
+        "layout": layout_of(d),
         "when": when,
         "user_id": user_id,
     }
@@ -1305,7 +1324,7 @@ async def refresh_carousel(context, cid: int) -> bool:
             "message_id": d["message_id"],
             "rich_message": build_rich_message(
                 d["photos"], carousel_caption(d), d.get("caption_style", "rich"),
-                global_caption_of(d)[1], slides_of(d)),
+                global_caption_of(d)[1], slides_of(d), layout_of(d)),
             "reply_markup": rich_menu_markup(cid),
         }
         try:
@@ -1501,7 +1520,8 @@ async def send_carousel(context, chat_id, photos, captions, with_menu: bool = Tr
             payload = {
                 "chat_id": chat_id,
                 "rich_message": build_rich_message(
-                    d["photos"], caption, style, global_caption_of(d)[1], slides_of(d)),
+                    d["photos"], caption, style, global_caption_of(d)[1],
+                    slides_of(d), layout_of(d)),
             }
             if with_menu:
                 payload["reply_markup"] = rich_menu_markup(cid)
@@ -1620,6 +1640,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "4️⃣ «✏️ کپشن کلی» = یک متن مشترک زیر کل کاروسل\n"
         "5️⃣ «✏️ کپشن هر اسلاید» = متن مخصوص همون عکس (اختیاری)\n"
         "6️⃣ «👁 پیش‌نمایش» = خروجی نهایی رو ببین، بعد منتشر کن\n"
+        "7️⃣ «🧩 چیدمان کپشن» = کپشن اسلایدها زیر کاروسل دیده بشه یا روی خود عکس\n"
         "   هر دو با <b>لینک، اسپویلر، بولد</b> و بقیهٔ فرمت‌های تلگرام کار می‌کنن\n"
         "5️⃣ «📤 انتشار» برای فرستادن به کانال یا گروه (بدون نام تو)\n\n"
         "دستورها:\n"
@@ -2134,6 +2155,39 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"متن فعلی: {cur or '(خالی)'}\n\n"
             "برای خالی کردن کپشن، یک نقطه (.) بفرست.",
         )
+        return
+
+    # چیدمان کپشن اسلایدها
+    if act == "lay":
+        if not is_allowed(update.effective_user.id):
+            await ack(query, "⛔ اجازه نداری.", True)
+            return
+        cur = layout_of(d)
+        cur_fa = {"list": "فهرست زیر کاروسل", "native": "زیر هر عکس", "both": "هر دو"}.get(cur, cur)
+        await ack(query)
+        await query.message.reply_text(
+            "🧩 کپشن اسلایدها کجا دیده بشه؟\n\n"
+            f"الان: <b>{cur_fa}</b>",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📋 فهرست شماره‌دار زیر کاروسل",
+                                      callback_data=f"c|{cid}|setlay|list")],
+                [InlineKeyboardButton("🖼 زیر هر عکس (وقتی باز کنی)",
+                                      callback_data=f"c|{cid}|setlay|native")],
+                [InlineKeyboardButton("🔀 هر دو", callback_data=f"c|{cid}|setlay|both")],
+                [InlineKeyboardButton("✖️ بستن", callback_data=f"c|{cid}|close")],
+            ]),
+        )
+        return
+
+    if act == "setlay":
+        if not is_allowed(update.effective_user.id):
+            await ack(query, "⛔ اجازه نداری.", True)
+            return
+        d["slide_layout"] = extra if extra in ("list", "native", "both") else "list"
+        save_state(context)
+        await ack(query, "✅ ذخیره شد")
+        await refresh_carousel(context, cid)
         return
 
     # پیش‌نمایش نهایی در همین چت
