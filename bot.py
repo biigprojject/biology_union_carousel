@@ -93,7 +93,7 @@ except ValueError:
 
 # تلگرام در آلبوم ساده حداکثر ۱۰ عکس قبول می‌کند → برای بیشتر، تکه‌تکه می‌فرستیم
 ALBUM_CHUNK = 10
-BOT_VERSION = "v12 — انتخاب اسلاید"
+BOT_VERSION = "v13 — پیش‌نمایش"
 MAX_CAPTION = 4096      # سقف ذخیره‌سازی کپشن (پیام rich تا ۳۲٬۷۶۸ کاراکتر اجازه می‌دهد)
 CAPTION_HARD = 1024     # سقف کپشن رسانه در تلگرام (برای حالت جایگزین)
 
@@ -497,6 +497,7 @@ def menu_kb(cid: int, idx: int, n: int, mode: str = "media", user_id=None,
             InlineKeyboardButton("➖ حذف این اسلاید", callback_data=f"c|{cid}|rem"),
         ],
     ]
+    rows.append([InlineKeyboardButton("👁 پیش‌نمایش قبل از انتشار", callback_data=f"c|{cid}|prev")])
     if user_id is not None and can_publish(user_id):
         rows.append([InlineKeyboardButton("📤 انتشار فوری", callback_data=f"c|{cid}|pub")])
         rows.append([InlineKeyboardButton("⏰ زمان‌بندی انتشار", callback_data=f"c|{cid}|sched")])
@@ -1109,6 +1110,45 @@ def remember_destination(context, chat_id, title: str):
     save_state(context)
 
 
+async def preview_carousel(context, cid: int, chat_id) -> bool:
+    """یک نسخهٔ کامل از کاروسل را در همین چت می‌فرستد (بدون ساخت کاروسل جدید)."""
+    d = store(context).get(cid)
+    if not d or not d.get("photos"):
+        return False
+    caption = carousel_caption(d)
+    ents = global_caption_of(d)[1]
+    slides = slides_of(d)
+    photos = d["photos"]
+
+    if RICH_MODE != "off" and len(photos) >= 2:
+        for style in (["rich", "para", "richcap", "block"] if caption else ["rich"]):
+            try:
+                await tg_api("sendRichMessage", {
+                    "chat_id": chat_id,
+                    "rich_message": build_rich_message(photos, caption, style, ents, slides),
+                })
+                return True
+            except Exception as e:
+                logger.warning("preview (%s) failed: %s", style, e)
+
+    # جایگزین: عکس‌ها + کپشن کلی
+    try:
+        if len(photos) == 1:
+            await context.bot.send_photo(chat_id=chat_id, photo=photos[0],
+                                         caption=plain_caption(caption)[:CAPTION_HARD] or None)
+        else:
+            for group in album_chunks(context.bot, chat_id, photos,
+                                      captions=[slides[i][0] for i in range(len(photos))]):
+                await context.bot.send_media_group(chat_id=chat_id, media=group)
+            if caption:
+                await context.bot.send_message(chat_id=chat_id,
+                                               text=plain_caption(caption)[:CAPTION_HARD])
+        return True
+    except Exception as e:
+        logger.warning("preview fallback failed: %s", e)
+        return False
+
+
 async def publish_carousel(context, cid: int, dest) -> tuple:
     """ارسال کاروسل به مقصد. (موفق؟, عنوان مقصد, متن خطا)"""
     d = store(context).get(cid)
@@ -1578,7 +1618,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "2️⃣ دکمه «🎬 ساخت کاروسل» رو بزن\n"
         "3️⃣ خود تلگرام کاروسل رو می‌سازه — با فلش و نقطه ورق می‌خوره\n"
         "4️⃣ «✏️ کپشن کلی» = یک متن مشترک زیر کل کاروسل\n"
-        "5️⃣ «✏️ کپشن اسلاید N» = متن مخصوص همون عکس (اختیاری)\n"
+        "5️⃣ «✏️ کپشن هر اسلاید» = متن مخصوص همون عکس (اختیاری)\n"
+        "6️⃣ «👁 پیش‌نمایش» = خروجی نهایی رو ببین، بعد منتشر کن\n"
         "   هر دو با <b>لینک، اسپویلر، بولد</b> و بقیهٔ فرمت‌های تلگرام کار می‌کنن\n"
         "5️⃣ «📤 انتشار» برای فرستادن به کانال یا گروه (بدون نام تو)\n\n"
         "دستورها:\n"
@@ -2093,6 +2134,27 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"متن فعلی: {cur or '(خالی)'}\n\n"
             "برای خالی کردن کپشن، یک نقطه (.) بفرست.",
         )
+        return
+
+    # پیش‌نمایش نهایی در همین چت
+    if act == "prev":
+        if not is_allowed(update.effective_user.id):
+            await ack(query, "⛔ اجازه نداری.", True)
+            return
+        await ack(query, "⏳ دارم پیش‌نمایش رو می‌سازم…")
+        note = await query.message.reply_text("⏳ پیش‌نمایش…")
+        ok = await preview_carousel(context, cid, query.message.chat_id)
+        try:
+            if ok:
+                await note.edit_text(
+                    "👁 <b>پیش‌نمایش بالا</b> — دقیقاً همونی که منتشر می‌شه.\n"
+                    "اگه خوبه، روی پیام اصلی ⚙️ بزن و <b>📤 انتشار فوری</b> یا "
+                    "<b>⏰ زمان‌بندی</b> رو انتخاب کن.",
+                    parse_mode="HTML")
+            else:
+                await note.edit_text("❌ پیش‌نمایش ساخته نشد. یک‌بار دیگه امتحان کن.")
+        except Exception:
+            pass
         return
 
     # کپشن اسلاید: اول شمارهٔ اسلاید را انتخاب کن
