@@ -93,7 +93,7 @@ except ValueError:
 
 # تلگرام در آلبوم ساده حداکثر ۱۰ عکس قبول می‌کند → برای بیشتر، تکه‌تکه می‌فرستیم
 ALBUM_CHUNK = 10
-BOT_VERSION = "v7 — تست کپشن"
+BOT_VERSION = "v8 — همهٔ لینک‌ها"
 MAX_CAPTION = 4096      # سقف ذخیره‌سازی کپشن (پیام rich تا ۳۲٬۷۶۸ کاراکتر اجازه می‌دهد)
 CAPTION_HARD = 1024     # سقف کپشن رسانه در تلگرام (برای حالت جایگزین)
 
@@ -803,7 +803,36 @@ def caption_to_blocks(text: str, ents=None) -> list:
     if not text.strip():
         return []
 
+    # تلگرام خودش آدرس‌ها را entity می‌کند؛ اگر فقط همین‌ها باشند و کاربر
+    # مارک‌داون نوشته باشد، باید مارک‌داون را جدی گرفت (وگرنه لینک‌ها می‌پرند).
+    AUTO_TYPES = {"url", "email", "phone_number", "mention", "hashtag",
+                  "bot_command", "cashtag"}
+    manual = [e for e in (ents or []) if (e or {}).get("type") not in AUTO_TYPES]
+    has_text_link = any((e or {}).get("type") == "text_link" for e in (ents or []))
+    has_md = bool(re.search(r"\[[^\]\n]+\]\([^)\s]+\)|\*\*|__|~~|\|\||`", text))
+
+    if has_md and not has_text_link:
+        return md_blocks(text)          # مارک‌داون کاربر اولویت دارد
+
     ranges = normalize_entities(text, ents) if ents else []
+    if not ranges:
+        return md_blocks(text)
+
+    # داخل تکه‌های ساده هم مارک‌داون را اجرا کن
+    def _fix(node):
+        if isinstance(node, str):
+            return md_inline(node)
+        if isinstance(node, list):
+            return [_fix(x) for x in node]
+        if isinstance(node, dict):
+            if node.get("type") in ("url", "email_address", "phone_number",
+                                    "mention", "hashtag", "code", "pre", "custom_emoji"):
+                return node
+            n = dict(node)
+            if "text" in n:
+                n["text"] = _fix(n["text"])
+            return n
+        return node
 
     if ranges:
         quotes = [r for r in ranges if r["type"] in ("blockquote", "expandable_blockquote")]
@@ -819,13 +848,14 @@ def caption_to_blocks(text: str, ents=None) -> list:
                 body = text[q["s"]:q["e"]]
                 kind = "expandable_blockquote" if q["type"] == "expandable_blockquote" else "blockquote"
                 blocks.append({"type": kind, "blocks": [
-                    {"type": "paragraph", "text": _nest(body, inner) or body}]})
+                    {"type": "paragraph", "text": _collapse(flatten_parts(_fix(_nest(body, inner) or body)))}]})
                 pos = q["e"]
             if pos < len(text):
                 blocks.extend(md_blocks(text[pos:]))
             return blocks
 
-        return [{"type": "paragraph", "text": _nest(text, ranges) or text}]
+        return [{"type": "paragraph",
+                 "text": _collapse(flatten_parts(_fix(_nest(text, ranges) or text)))}]
 
     return md_blocks(text)
 
