@@ -93,7 +93,7 @@ except ValueError:
 
 # تلگرام در آلبوم ساده حداکثر ۱۰ عکس قبول می‌کند → برای بیشتر، تکه‌تکه می‌فرستیم
 ALBUM_CHUNK = 10
-BOT_VERSION = "v11 — کپشن هر اسلاید"
+BOT_VERSION = "v12 — انتخاب اسلاید"
 MAX_CAPTION = 4096      # سقف ذخیره‌سازی کپشن (پیام rich تا ۳۲٬۷۶۸ کاراکتر اجازه می‌دهد)
 CAPTION_HARD = 1024     # سقف کپشن رسانه در تلگرام (برای حالت جایگزین)
 
@@ -175,6 +175,11 @@ OWNER_HINT = (
 
 def publish_denied_text() -> str:
     return OWNER_HINT if not OWNER_ID else "🔒 فقط مدیر ربات می‌تونه در کانال منتشر کنه."
+
+
+def fa(n) -> str:
+    """عدد → رقم فارسی."""
+    return str(n).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
 
 
 async def ack(query, text: str = None, alert: bool = False):
@@ -486,7 +491,7 @@ def menu_kb(cid: int, idx: int, n: int, mode: str = "media", user_id=None,
     """منوی ⚙️ — دکمه‌های انتشار فقط برای مالک ربات دیده می‌شوند."""
     rows = [
         [InlineKeyboardButton("✏️ کپشن کلی (زیر کاروسل)", callback_data=f"c|{cid}|cap")],
-        [InlineKeyboardButton(f"✏️ کپشن اسلاید {idx + 1} از {n}", callback_data=f"c|{cid}|pcap")],
+        [InlineKeyboardButton("✏️ کپشن هر اسلاید", callback_data=f"c|{cid}|pcap")],
         [
             InlineKeyboardButton("➕ عکس", callback_data=f"c|{cid}|add"),
             InlineKeyboardButton("➖ حذف این اسلاید", callback_data=f"c|{cid}|rem"),
@@ -1882,7 +1887,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         save_state(context)
         ok = await refresh_carousel(context, cid)
         await update.message.reply_text(
-            (f"✅ کپشن اسلاید {idx + 1} ذخیره شد." if val else f"🧹 کپشن اسلاید {idx + 1} پاک شد.")
+            (f"✅ کپشن اسلاید {fa(idx + 1)} ذخیره شد." if val else f"🧹 کپشن اسلاید {fa(idx + 1)} پاک شد.")
             + ("" if ok else "\n(برای دیدنش پیام را دوباره باز کن.)")
         )
         return
@@ -2090,18 +2095,48 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # کپشن مخصوص یک اسلاید
+    # کپشن اسلاید: اول شمارهٔ اسلاید را انتخاب کن
     if act == "pcap":
         if not is_allowed(update.effective_user.id):
             await ack(query, "⛔ اجازه نداری.", True)
             return
-        idx = d.get("idx", 0)
+        total = len(d["photos"])
+        rows, row = [], []
+        for i in range(total):
+            txt, _ = slide_caption_of(d, i)
+            row.append(InlineKeyboardButton(
+                f"{'✅' if txt else ''}{fa(i + 1)}", callback_data=f"c|{cid}|pcs|{i}"))
+            if len(row) == 5:
+                rows.append(row)
+                row = []
+        if row:
+            rows.append(row)
+        rows.append([InlineKeyboardButton("✖️ بستن", callback_data=f"c|{cid}|close")])
+        await ack(query)
+        await query.message.reply_text(
+            "✏️ کپشن کدوم اسلاید؟\n"
+            "<i>شماره‌اش رو بزن — ✅ یعنی از قبل کپشن داره.</i>",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+        return
+
+    # انتخاب شد → متن را بگیر
+    if act == "pcs":
+        if not is_allowed(update.effective_user.id):
+            await ack(query, "⛔ اجازه نداری.", True)
+            return
+        try:
+            idx = int(extra)
+        except (TypeError, ValueError):
+            idx = d.get("idx", 0)
+        idx = max(0, min(idx, len(d["photos"]) - 1))
         s["pending"] = {"action": "pcap", "cid": cid, "idx": idx}
         s["state"] = "awaiting_text"
         cur, _ = slide_caption_of(d, idx)
         await ack(query)
         await query.message.reply_text(
-            f"✏️ کپشن <b>اسلاید {idx + 1} از {len(d['photos'])}</b> رو بفرست — "
+            f"✏️ کپشن <b>اسلاید {fa(idx + 1)} از {fa(len(d['photos']))}</b> رو بفرست — "
             "فقط روی همین عکس دیده می‌شه:\n\n"
             "🔗 <b>لینک</b>  •  <code>||اسپویلر||</code>  •  <code>**بولد**</code>\n\n"
             f"متن فعلی: {cur or '(خالی)'}\n\n"
