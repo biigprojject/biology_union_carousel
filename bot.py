@@ -93,7 +93,7 @@ except ValueError:
 
 # تلگرام در آلبوم ساده حداکثر ۱۰ عکس قبول می‌کند → برای بیشتر، تکه‌تکه می‌فرستیم
 ALBUM_CHUNK = 10
-BOT_VERSION = "v9 — عیب‌یابی"
+BOT_VERSION = "v10 — لینک‌های پیست‌شده"
 MAX_CAPTION = 4096      # سقف ذخیره‌سازی کپشن (پیام rich تا ۳۲٬۷۶۸ کاراکتر اجازه می‌دهد)
 CAPTION_HARD = 1024     # سقف کپشن رسانه در تلگرام (برای حالت جایگزین)
 
@@ -834,24 +834,43 @@ def caption_to_blocks(text: str, ents=None) -> list:
             return n
         return node
 
+    def _seg(start: int, end: int):
+        """یک تکهٔ ساده را با entity های خودش به پاراگراف تبدیل می‌کند."""
+        seg = text[start:end]
+        if not seg.strip():
+            return None
+        inner = [{"s": x["s"] - start, "e": x["e"] - start, "type": x["type"],
+                  "url": x["url"], "custom_emoji_id": x["custom_emoji_id"]}
+                 for x in ranges
+                 if x["type"] not in ("blockquote", "expandable_blockquote")
+                 and x["s"] >= start and x["e"] <= end]
+        body = _fix(_nest(seg, inner)) if inner else _fix(seg)
+        body = _collapse(flatten_parts(body))
+        return {"type": "paragraph", "text": body} if body else None
+
     if ranges:
         quotes = [r for r in ranges if r["type"] in ("blockquote", "expandable_blockquote")]
         if quotes:
             blocks, pos = [], 0
             for q in sorted(quotes, key=lambda x: x["s"]):
                 if q["s"] > pos:
-                    blocks.extend(md_blocks(text[pos:q["s"]]))
+                    seg = _seg(pos, q["s"])
+                    if seg:
+                        blocks.append(seg)
                 inner = [{"s": x["s"] - q["s"], "e": x["e"] - q["s"], "type": x["type"],
                           "url": x["url"], "custom_emoji_id": x["custom_emoji_id"]}
                          for x in ranges
-                         if x is not q and x["s"] >= q["s"] and x["e"] <= q["e"]]
+                         if x is not q and x["s"] >= q["s"] and x["e"] <= q["e"]
+                         and x["type"] not in ("blockquote", "expandable_blockquote")]
                 body = text[q["s"]:q["e"]]
                 kind = "expandable_blockquote" if q["type"] == "expandable_blockquote" else "blockquote"
                 blocks.append({"type": kind, "blocks": [
                     {"type": "paragraph", "text": _collapse(flatten_parts(_fix(_nest(body, inner) or body)))}]})
                 pos = q["e"]
             if pos < len(text):
-                blocks.extend(md_blocks(text[pos:]))
+                seg = _seg(pos, len(text))
+                if seg:
+                    blocks.append(seg)
             return blocks
 
         return [{"type": "paragraph",
@@ -933,6 +952,36 @@ def plain_caption(text: str) -> str:
     return s.strip()
 
 
+def rich_to_plain(node) -> str:
+    """RichText/بلوک‌ها → متن ساده که آدرس‌ها در آن کامل و کلیک‌پذیر می‌مانند."""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, list):
+        return "".join(rich_to_plain(x) for x in node)
+    if isinstance(node, dict):
+        typ = node.get("type")
+        if typ == "url":
+            show = rich_to_plain(node.get("text")) or node.get("url", "")
+            url = node.get("url", "")
+            return url if show.strip() == url.strip() else f"{show} ({url})"
+        if typ == "email_address":
+            return node.get("email_address", "")
+        if typ == "phone_number":
+            return node.get("phone_number", "")
+        if "text" in node:
+            return rich_to_plain(node["text"])
+        if "blocks" in node:
+            sep = "\n" if typ in ("blockquote", "expandable_blockquote", "collage") else ""
+            return sep.join(rich_to_plain(x) for x in node["blocks"])
+        if typ == "list":
+            out = []
+            for it in node.get("items", []):
+                out.append("• " + rich_to_plain(it.get("blocks", [])))
+            return "\n".join(out)
+        return ""
+    return ""
+
+
 def caption_entities_of(message) -> list:
     """entity های کپشن/متن پیام کاربر را به dict ساده تبدیل می‌کند."""
     src = list(getattr(message, "caption_entities", None)
@@ -980,7 +1029,11 @@ def build_rich_message(photos, caption: str, style: str = "block", entities=None
     else:
         blocks = [show]
         if text:
-            blocks.append({"type": "paragraph", "text": plain_caption(caption)})
+            if entities:
+                flat = rich_to_plain(caption_to_blocks(caption, entities)) or plain_caption(caption)
+            else:
+                flat = plain_caption(caption)
+            blocks.append({"type": "paragraph", "text": flat})
 
     rich = {"blocks": blocks}
     if RTL_RE.search(caption or ""):
