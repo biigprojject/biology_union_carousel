@@ -89,6 +89,9 @@ jobs:
           MAX_PHOTOS: ${{ secrets.MAX_PHOTOS }}
           STATE_PERSIST: git
           STATE_FILE: state.json
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           timeout --signal=TERM 19800 python bot.py
           echo "🔁 اجرا تمام شد — زنجیرهٔ بعدی شروع می‌شود"
